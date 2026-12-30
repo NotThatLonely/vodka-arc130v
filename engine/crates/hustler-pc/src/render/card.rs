@@ -109,11 +109,13 @@ pub(super) fn vendor() -> u32 {
 ///
 /// `LARP_PC_WAVES16=0` turns it off and `=1` on, whatever the card says. (A test for Xe2: the programs for 16 lanes were chosen on an Arc B390.)
 pub(super) fn waves_of_16(device: &ID3D12Device) -> bool {
+    // SAFETY: the structure this query writes.
+    let lanes: D3D12_FEATURE_DATA_D3D12_OPTIONS1 = unsafe { asked(device, D3D12_FEATURE_D3D12_OPTIONS1) };
+    // (What the card says of its waves, for the log: a width it names is not proof of the one a program runs in.)
+    tracing::info!(min = lanes.WaveLaneCountMin, max = lanes.WaveLaneCountMax, ops = lanes.WaveOps.as_bool(), "PC renderer: the card's wave lanes");
     if let Some(said) = said("LARP_PC_WAVES16") {
         return said;
     }
-    // SAFETY: the structure this query writes.
-    let lanes: D3D12_FEATURE_DATA_D3D12_OPTIONS1 = unsafe { asked(device, D3D12_FEATURE_D3D12_OPTIONS1) };
     lanes.WaveOps.as_bool() && (lanes.WaveLaneCountMin..=lanes.WaveLaneCountMax).contains(&16)
 }
 
@@ -382,7 +384,7 @@ pub(super) fn make() -> Result<(), String> {
         // SAFETY: a plain query, with the structure it is for.
         let within = unsafe { asked::<D3D12_FEATURE_DATA_ARCHITECTURE>(&device, D3D12_FEATURE_ARCHITECTURE) }.UMA.as_bool();
         let memory = said.DedicatedVideoMemory as u64 + if within { said.SharedSystemMemory as u64 } else { 0 };
-        tracing::info!("PC renderer: the card: {name}, {} MiB, driver {}; {can:x?}", memory >> 20, version.join("."));
+        tracing::info!("PC renderer: the card: {name}, device {:#06x}, {} MiB, driver {}; {can:x?}", said.DeviceId, memory >> 20, version.join("."));
         let _ = CARD.set(Card { device, graphics, memory, _samplers: samplers });
         return Ok(());
     }
