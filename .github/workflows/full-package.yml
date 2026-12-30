@@ -1,0 +1,128 @@
+name: Full package (vodka-win64.zip)
+
+# Manual only. Run it from the Actions tab when the PC needs the WHOLE release zip, the same layout as an
+# installed release (vodka.exe, vodka-launcher.exe, shader-replace, scripts, licenses, README, ...), for
+# example after a commit that changed shaders (see "Shader impact" in "Test build (exe only)").
+# It never runs on a push.
+#
+# Two ways to get the zip:
+#   1. The artifact `vodka-arc130v-full-<commit>` of the run. GitHub wraps every artifact in one more zip, so
+#      unpack it once: inside is vodka-win64.zip.
+#   2. With `prerelease` on, a GitHub pre-release `arc130v-test-<commit>` carries vodka-win64.zip itself, a
+#      direct download with no wrapper. Delete it when done (Releases, or the `delete_release` input of the next run).
+#
+# The launcher's updater still points at the upstream Xe3 release repositories (CONTINUE.md, "State"): do not
+# accept an "update" on the test PC.
+
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: 'Also publish vodka-win64.zip as a GitHub pre-release (a direct download, no wrapper zip).'
+        type: boolean
+        default: true
+      base:
+        description: 'Commit, tag or branch the PC already runs (for the shader impact note). Empty: the commit before this one.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: powershell
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target-ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Shader impact
+        run: |
+          $base = '${{ inputs.base }}'
+          if (-not $base) { $base = (git rev-parse HEAD~1) }
+          git rev-parse --verify "$base^{commit}" | Out-Null
+          $changed = @(git diff --name-only $base HEAD)
+          $pack = (Select-String -Path apps/larp/src/game.rs -Pattern 'const PACK: &str = "(\d+)"').Matches[0].Groups[1].Value
+          $oldPack = (git show "${base}:apps/larp/src/game.rs" | Select-String -Pattern 'const PACK: &str = "(\d+)"').Matches[0].Groups[1].Value
+          $paths = @('^shaders/replace/', '^(engine/)?crates/larp-shader/', '^engine/crates/hustler-pack/', 'render/rootsig\.rs$')
+          $hit = @($changed | Where-Object { $f = $_; $paths | Where-Object { $f -match $_ } })
+          $lines = @("### Shader impact against ``$base``", '', "- files that touch shaders or the pack maker: $($hit.Count)", "- PACK: ${oldPack} -> ${pack}", '')
+          $lines += $(if ($pack -ne $oldPack) { '**PACK changed: the PC prepares shaders again (11 to 15 minutes).**' } elseif ($hit.Count) { '**Shader-side files changed but PACK did not: a prepared pack stays valid; it is made again only if the game build or shader-replace changed. Check the commit message.**' } else { '**No shader-side change.**' })
+          $lines | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          $lines | ForEach-Object { Write-Host $_ }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pnpm
+        run: npm install --global pnpm@11.21.0
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target-ci
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Build and package
+        run: .\scripts\build-release.ps1 -TargetDir "$env:CARGO_TARGET_DIR" -SkipInstaller
+
+      - name: Check the package
+        run: |
+          $zip = Join-Path dist 'vodka-win64.zip'
+          if (-not (Test-Path $zip)) { throw 'dist has no vodka-win64.zip' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
+          try {
+            $names = @($z.Entries | ForEach-Object { $_.FullName })
+            foreach ($need in 'vodka.exe', 'vodka-launcher.exe') {
+              if ($names -notcontains $need) { throw "$need is not in the package" }
+            }
+            $shaders = @($names | Where-Object { $_ -like 'shader-replace/*' }).Count
+            $lines = @('### Package', '', "- entries: $($names.Count), of them shader-replace: $shaders", "- size: $([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB", '')
+            $lines | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+            $lines | ForEach-Object { Write-Host $_ }
+          } finally { $z.Dispose() }
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$sha  vodka-win64.zip" | Set-Content (Join-Path dist 'vodka-win64.zip.sha256')
+          Get-Content (Join-Path dist 'vodka-win64.zip.sha256')
+
+      - name: Upload the full package
+        uses: actions/upload-artifact@v4
+        with:
+          name: vodka-arc130v-full-${{ github.sha }}
+          path: |
+            dist/vodka-win64.zip
+            dist/vodka-win64.zip.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publish as a pre-release (direct download)
+        if: ${{ inputs.prerelease }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = (git rev-parse --short=12 HEAD)
+          $tag = "arc130v-test-$sha"
+          $notes = "Test build of commit $sha for the Arc 130V PC. Not a release: the launcher's updater still points at the upstream Xe3 releases, so do not accept an update on the test PC. Delete this pre-release when the test is done."
+          gh release delete $tag --repo $env:GITHUB_REPOSITORY --yes --cleanup-tag 2>$null
+          gh release create $tag dist/vodka-win64.zip dist/vodka-win64.zip.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "Arc 130V test build $sha" --notes $notes
+          "### Pre-release" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$tag" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
