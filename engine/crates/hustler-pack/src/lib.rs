@@ -33,7 +33,15 @@ const USUAL: u8 = 0;
 const JOINED: u8 = 2;
 /// In waves of 16 lanes, for cards that have them (`docs/INTEL_ARC.md`, "16 lanes in place of 32").
 const NARROW: u8 = 3;
+/// Every compute program that asks for no wave size, asking for the width `LARP_PC_PIN_WAVE` says (Xe2 test, `CONTINUE.md`, cause 1). Only made
+/// when that is set; a pack without it is as before, byte for byte.
+const PINNED: u8 = 4;
 const COMPUTE: u8 = 3;
+
+/// The width (16 or 32) `LARP_PC_PIN_WAVE` asks the compute programs that ask for none to be pinned to: `None` if it is not set to one of them.
+pub fn pinned_wave() -> Option<u32> {
+    std::env::var("LARP_PC_PIN_WAVE").ok()?.trim().parse().ok().filter(|n| [16, 32].contains(n))
+}
 
 /// The compute programs that are quicker so on an Arc B390, each on the card's clock in every flight, and as right with 16 lanes as with 32:
 /// all they ask of other lanes is one lane's value for all, whether any lane wants something, and what lights they want put together.
@@ -130,6 +138,31 @@ pub fn make(game: &Path, out: &Path, hand: Option<&Path>, known: &str, far: &(dy
             Ok(_) => fail(hash, "in 16 lanes", "it reads other things than the usual one".to_owned()),
             Err(e) => fail(hash, "in 16 lanes", e),
         }
+    }
+    if let Some(lanes) = pinned_wave() {
+        // (Not the hand-written ones: their code is not the translator's. Those of `IN_16` that are in waves of 16 here are pinned too: a card that
+        // asks for the pinned form takes it before the narrow one.)
+        let todo: Vec<(u64, &Vec<u8>)> =
+            console.iter().filter(|(h, _)| made.contains_key(&(**h, COMPUTE, USUAL)) && !hand.contains_key(&(**h, COMPUTE))).map(|(h, c)| (*h, c)).collect();
+        let pinned: Mutex<BTreeMap<Key, Packed>> = Mutex::default();
+        let same = AtomicUsize::new(0);
+        in_parallel(todo.len(), |i| {
+            let (hash, container) = todo[i];
+            let usual = &made[&(hash, COMPUTE, USUAL)];
+            match sized(|| emit::with_pinned_wave(lanes, || emit::translate(container))).and_then(|s| Ok((face::of(&s)?, s.dxil))) {
+                Ok((face, code)) if face == usual.face && code != usual.code => {
+                    pinned.lock().unwrap().insert((hash, COMPUTE, PINNED), Packed { face: Vec::new(), code });
+                }
+                Ok((_, code)) if code == usual.code => {
+                    same.fetch_add(1, Relaxed);
+                }
+                Ok(_) => fail(hash, "pinned", "it reads other things than the usual one".to_owned()),
+                Err(e) => fail(hash, "pinned", e),
+            }
+        });
+        let pinned = pinned.into_inner().unwrap();
+        println!("{} compute programs also in waves of {lanes} ({} already as they should be)", pinned.len(), same.into_inner());
+        made.extend(pinned);
     }
     let failed = failed.into_inner().unwrap();
     failed.iter().for_each(|f| println!("not in the pack: {f}"));

@@ -110,7 +110,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     let folder = folder(places);
     prepare::before_play(&device, places);
     let (compiled, drawn, before) = kept(&device, graphics, folder.as_deref());
-    let pack = Pack::open(&places.programs)?.in_waves_of_16(card::waves_of_16(&device));
+    let pack = Pack::open(&places.programs)?.in_waves_of_16(card::waves_of_16(&device)).in_pinned_waves(card::pinned_wave().is_some());
     let pack = Arc::new(pack.with_others(std::env::var_os("LARP_PC_RENDER_SWAP").map(Into::into)));
     let most = std::env::var("LARP_PC_RENDER_PIPELINES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or_else(kept_here);
     let pipelines = Pipelines::with(&device, pack.clone(), PIPELINE_THREADS, compiled)?.at_most(most);

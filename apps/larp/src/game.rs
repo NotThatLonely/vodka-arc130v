@@ -91,9 +91,20 @@ impl Game {
     pub fn pack(&self) -> Result<Pack, String> {
         let hand = std::env::var_os("LARP_SHADER_REPLACE").filter(|v| !v.is_empty()).map_or_else(|| self.install.join("shader-replace"), PathBuf::from);
         let (pack, note) = (self.pack_file(), self.engine.join("render.pack.txt"));
-        let of = format!("{PACK} {} {}", title::BUILD, contents(&hand)?);
+        let plain = format!("{PACK} {} {}", title::BUILD, contents(&hand)?);
+        // `LARP_PC_PIN_WAVE=16|32` (Xe2 test, `CONTINUE.md`): the pack also holds a form of every compute program in waves of that width. A pack
+        // made so has all a plain one has, so a run without the variable keeps it; asked for, it is made again where it was made without.
+        let pin = hustler_pack::pinned_wave();
+        let of = pin.map_or_else(|| plain.clone(), |n| format!("{plain} pin{n}"));
+        let kept = std::fs::read_to_string(&note).ok().and_then(|text| {
+            let mut ways = vec![of.clone()];
+            if pin.is_none() {
+                ways.extend([16, 32].map(|n| format!("{plain} pin{n}")));
+            }
+            ways.iter().find_map(|way| noted(&text, way))
+        });
         if pack.is_file()
-            && let Some(kept) = std::fs::read_to_string(&note).ok().and_then(|text| noted(&text, &of))
+            && let Some(kept) = kept
         {
             return Ok(kept);
         }

@@ -41,6 +41,8 @@ const USUAL: u8 = 0;
 const JOINED: u8 = 2;
 /// A compute program in waves of 16 lanes.
 const NARROW: u8 = 3;
+/// A compute program that asks for no wave size, asking for the one `LARP_PC_PIN_WAVE` said when the pack was made (Xe2 test).
+const PINNED: u8 = 4;
 
 /// The file in memory, for as long as anything of it is in use.
 struct Map {
@@ -138,6 +140,8 @@ pub struct Pack {
     others: Option<PathBuf>,
     /// See [`Self::in_waves_of_16`].
     narrow: bool,
+    /// See [`Self::in_pinned_waves`].
+    pinned: bool,
 }
 
 impl Pack {
@@ -158,7 +162,7 @@ impl Pack {
     pub fn open(path: &Path) -> Result<Self, String> {
         let map = Map::of(path)?;
         let programs = index(map.bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(Self { map: Arc::new(map), programs, others: None, narrow: false })
+        Ok(Self { map: Arc::new(map), programs, others: None, narrow: false, pinned: false })
     }
 
     /// Programs of a folder run in the place of the pack's, for tests: the code of `<hash>.<stage>.dxil`, with the bindings of the one it
@@ -170,6 +174,11 @@ impl Pack {
     /// Whether the card has waves of 16 lanes: then the programs that are quicker so run in them.
     pub(crate) fn in_waves_of_16(self, has: bool) -> Self {
         Self { narrow: has, ..self }
+    }
+
+    /// Whether the compute programs that ask for no wave size run in the pinned form, where the pack has one (`card::pinned_wave`: Xe2, asked for).
+    pub(crate) fn in_pinned_waves(self, on: bool) -> Self {
+        Self { pinned: on, ..self }
     }
 
     fn other(&self, hash: u64, stage: Stage) -> Option<Code> {
@@ -203,7 +212,9 @@ impl Pack {
         });
         let bindings = bindings.clone().map_err(|e| format!("{} program {hash:016x}: {e}", name(stage)))?;
         let narrow = self.narrow.then(|| self.entry((hash, stage, NARROW))).flatten();
-        Ok(Program { code: self.other(hash, stage).unwrap_or_else(|| self.code(narrow.unwrap_or(entry))), bindings })
+        // (Asked for, the pinned form comes before the narrow one.)
+        let pinned = self.pinned.then(|| self.entry((hash, stage, PINNED))).flatten();
+        Ok(Program { code: self.other(hash, stage).unwrap_or_else(|| self.code(pinned.or(narrow).unwrap_or(entry))), bindings })
     }
 
     /// The code of a joined program: of `stage` `Mesh` under a key of [`super::joined`], of `Pixel` or `Quad` under the program's hash.
@@ -262,7 +273,7 @@ fn index(file: &[u8]) -> Result<Vec<Entry>, String> {
         let Some(&stage) = STAGES.get(usize::from(stage)) else {
             return Err(format!("program {hash:016x} of stage number {stage}"));
         };
-        if [USUAL, JOINED, NARROW].contains(&form) {
+        if [USUAL, JOINED, NARROW, PINNED].contains(&form) {
             out.push(Entry { hash, stage, form, at: at as usize, bindings, code, read: OnceLock::new() });
         }
     }

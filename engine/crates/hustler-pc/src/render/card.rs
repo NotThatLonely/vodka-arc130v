@@ -91,6 +91,8 @@ pub(super) struct Card {
 static CARD: OnceLock<Card> = OnceLock::new();
 /// Who made the card (0: there is none yet).
 static VENDOR: AtomicU32 = AtomicU32::new(0);
+/// The card's device number (0: there is none yet).
+static DEVICE_ID: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn get() -> Option<&'static Card> {
     CARD.get()
@@ -117,6 +119,25 @@ pub(super) fn waves_of_16(device: &ID3D12Device) -> bool {
         return said;
     }
     lanes.WaveOps.as_bool() && (lanes.WaveLaneCountMin..=lanes.WaveLaneCountMax).contains(&16)
+}
+
+/// Whether the card is an Intel one of the Xe2 generation (Lunar Lake's Arc 130V and 140V, Battlemage), as far as its device number's high byte says: not Alchemist (`0x56`),
+/// Meteor or Arrow Lake (`0x7d`), nor Panther Lake's Xe3 (`0xb0`, the Arc B390 the title was tuned on). What is left is Xe2 or newer.
+pub(super) fn xe2() -> bool {
+    let id = DEVICE_ID.load(Relaxed);
+    intel() && id != 0 && !matches!(id >> 8, 0x56 | 0x7d | 0xb0)
+}
+
+/// The width (16 or 32) the compute programs that ask for no wave size are to be pinned to, if `LARP_PC_PIN_WAVE` asks for one and the card is an
+/// Xe2 one. Never on another card (the Xe3 of the title's tuning keeps what it has). The pack must have been made with the same variable
+/// (`hustler-pack`, `PINNED`); where it was not, this changes nothing.
+pub(super) fn pinned_wave() -> Option<u32> {
+    let asked: u32 = std::env::var("LARP_PC_PIN_WAVE").ok()?.trim().parse().ok().filter(|n| [16, 32].contains(n))?;
+    if !xe2() {
+        return None;
+    }
+    tracing::info!(lanes = asked, device = format_args!("{:#06x}", DEVICE_ID.load(Relaxed)), "PC renderer: compute programs without a wave size are pinned (LARP_PC_PIN_WAVE)");
+    Some(asked)
 }
 
 pub(super) fn intel() -> bool {
@@ -343,6 +364,7 @@ pub(super) fn make() -> Result<(), String> {
     for (card, said) in cards()? {
         let name = String::from_utf16_lossy(&said.Description).trim_end_matches('\0').to_owned();
         VENDOR.store(said.VendorId, Relaxed);
+        DEVICE_ID.store(said.DeviceId, Relaxed);
         if nvidia() {
             driver_profile::ask_for_room();
             if super::only_compiles().is_none() {

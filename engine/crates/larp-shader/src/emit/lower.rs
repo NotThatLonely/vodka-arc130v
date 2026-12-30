@@ -3453,6 +3453,8 @@ thread_local! {
     static LOCAL_ANY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_waves_of_16`].
     static WAVES_OF_16: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`with_pinned_wave`] (0: none).
+    static PINNED_WAVE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// See [`with_made`].
     static MADE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -3525,6 +3527,14 @@ pub(super) fn with_local_waves<R>(f: impl FnOnce() -> R) -> R {
 /// and for hosts that have such waves.
 pub fn with_waves_of_16<R>(f: impl FnOnce() -> R) -> R {
     crate::with_translation_setting(&WAVES_OF_16, true, f)
+}
+
+/// Runs `f` with every compute program that asks for no wave size asking for waves of `lanes` (16 or 32), as
+/// [`with_waves_of_16`] does for the few it is for. For a card whose driver picks another width for such programs
+/// than the card the title was tuned on (Xe2 picks 16 where Xe3 is seen to run 32: `CONTINUE.md`, cause 1); a test
+/// of whether the width is what is wrong there. Not for any other card: the caller gates it by device.
+pub fn with_pinned_wave<R>(lanes: u32, f: impl FnOnce() -> R) -> R {
+    crate::with_translation_setting(&PINNED_WAVE, lanes, f)
 }
 
 /// The refusal of a descriptor load that no instruction uses.
@@ -5460,6 +5470,9 @@ impl<'a> Lower<'a> {
         let cmp_samplers = self.s.cmp_samplers;
         if WAVES_OF_16.get() && compute && self.s.wave_size.is_none() {
             (self.s.wave_size, self.s.any_wave) = (Some(16), true);
+        } else if compute && self.s.wave_size.is_none() && PINNED_WAVE.get() != 0 {
+            // (`any_wave`, as above: the group keeps its shape, see `Shader::flat_group`.)
+            (self.s.wave_size, self.s.any_wave) = (Some(PINNED_WAVE.get()), true);
         }
         let wave_size = self.s.wave_size;
         let dxil = {
