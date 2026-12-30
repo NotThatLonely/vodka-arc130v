@@ -63,7 +63,7 @@ jobs:
             $hit = @($changed | Where-Object { $_ -match $r.Pattern })
             if ($hit.Count) { $bad = $true; $lines += "- :warning: **$($r.Name)**: $($hit.Count) file(s)" } else { $lines += "- ok: $($r.Name): untouched" }
           }
-          if ($pack -ne $oldPack) { $bad = $true; $lines += "- :warning: **PACK** went from $oldPack to $pack: a new render.pack on the PC" } else { $lines += "- ok: PACK is $pack, as before" }
+          if ($pack -ne $oldPack) { $bad = $true; $lines += "- :warning: **PACK** went from ${oldPack} to ${pack} (a new render.pack on the PC)" } else { $lines += "- ok: PACK is $pack, as before" }
           $lines += ''
           $lines += $(if ($bad) { '**The PC will prepare shaders again with this build. Use the full package, and expect the wait.**' } else { '**Exe only: copy the two files over the installed ones. No shader preparation.**' })
           $lines | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
