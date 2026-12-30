@@ -1,0 +1,25 @@
+# Streets beyond the centre of the city.
+# About 261 m along the road, by day and then by night.
+[route]
+motion = "camera"
+start = [-886, 1001, 14.4]
+waypoints = [
+    [-875, 1045, 13.3],
+    [-863, 1083, 12.3],
+    [-847, 1125, 11.7],
+    [-829, 1166, 10.8],
+    [-813, 1203, 8.7],
+]
+end = [-794, 1244, 5.9]
+
+[[passes]]
+name = "day"
+speed_mps = 8.0
+hour = 12
+weather = "sunny"
+
+[[passes]]
+name = "night"
+speed_mps = 8.0
+hour = 22
+weather = "sunny"

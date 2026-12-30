@@ -1,0 +1,25 @@
+# The road north of the house of Jason.
+# About 229 m along the road, by day and then by night.
+[route]
+motion = "camera"
+start = [-2417, -3417, 18.1]
+waypoints = [
+    [-2411, -3378, 21.4],
+    [-2405, -3343, 23.0],
+    [-2398, -3304, 23.3],
+    [-2389, -3265, 22.5],
+    [-2381, -3231, 21.6],
+]
+end = [-2370, -3193, 20.8]
+
+[[passes]]
+name = "day"
+speed_mps = 8.0
+hour = 12
+weather = "sunny"
+
+[[passes]]
+name = "night"
+speed_mps = 8.0
+hour = 22
+weather = "sunny"

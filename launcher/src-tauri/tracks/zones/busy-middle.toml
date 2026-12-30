@@ -1,0 +1,25 @@
+# The road to the city.
+# About 200 m along the road, by day and then by night.
+[route]
+motion = "camera"
+start = [-1482, -2151, 14.2]
+waypoints = [
+    [-1481, -2116, 13.1],
+    [-1480, -2086, 12.4],
+    [-1480, -2051, 11.9],
+    [-1479, -2016, 11.8],
+    [-1478, -1986, 11.7],
+]
+end = [-1478, -1951, 11.8]
+
+[[passes]]
+name = "day"
+speed_mps = 8.0
+hour = 12
+weather = "sunny"
+
+[[passes]]
+name = "night"
+speed_mps = 8.0
+hour = 22
+weather = "sunny"
