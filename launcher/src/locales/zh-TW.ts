@@ -3,7 +3,7 @@
 export default {
   "Overlapping GPU work (Experimental)": "GPU 工作並行（實驗性）",
   "Lets the GPU run small compute jobs side by side.": "讓 GPU 同時執行小型運算工作。",
-  "Arc G3": "Arc G3",
+  "Arc 130V": "Arc 130V",
   "Stability": "穩定性",
   "Crash fix: constant buffers": "當機修正：常數緩衝區",
   "Prevents a GPU crash seconds after the world appears.": "防止世界出現幾秒後 GPU 當機。",

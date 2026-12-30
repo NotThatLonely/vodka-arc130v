@@ -59,7 +59,7 @@ impl<'a> Layout<'a> {
         if view.minimal {
             // Digits are equally wide: the panel changes its size only with how many there are.
             let number = shown.map_or("--".into(), |fps| format!("{:.0}", fps.clamp(0.0, 9999.0)));
-            let beside = MINIMAL_LOGO + 4.0 + text::measure("Arc G3", MINIMAL_NAME);
+            let beside = MINIMAL_LOGO + 4.0 + text::measure("Arc 130V", MINIMAL_NAME);
             let inside = Size::new(text::measure(&number, MINIMAL_NUMBER) + 7.0 + beside, 34.0);
             let size = Size::new((inside.width + 2.0 * MINIMAL_PAD).ceil(), inside.height + 2.0 * MINIMAL_PAD);
             return Self { size, blocks: vec![(Rect::new(MINIMAL_PAD, MINIMAL_PAD, inside.width, inside.height), Block::Minimal { number, beside })] };

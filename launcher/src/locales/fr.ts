@@ -3,7 +3,7 @@
 export default {
   "Overlapping GPU work (Experimental)": "Travail GPU en parallèle (expérimental)",
   "Lets the GPU run small compute jobs side by side.": "Permet au GPU d’exécuter de petites tâches de calcul en même temps.",
-  "Arc G3": "Arc G3",
+  "Arc 130V": "Arc 130V",
   "Stability": "Stabilité",
   "Crash fix: constant buffers": "Correctif de plantage : tampons de constantes",
   "Prevents a GPU crash seconds after the world appears.": "Évite un plantage du GPU quelques secondes après l’apparition du monde.",

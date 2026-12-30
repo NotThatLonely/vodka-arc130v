@@ -2,7 +2,7 @@
 export default {
   "Overlapping GPU work (Experimental)": "Tác vụ GPU chồng nhau (Thử nghiệm)",
   "Lets the GPU run small compute jobs side by side.": "Cho phép GPU chạy song song các tác vụ tính toán nhỏ.",
-  "Arc G3": "Arc G3",
+  "Arc 130V": "Arc 130V",
   "Stability": "Độ ổn định",
   "Crash fix: constant buffers": "Sửa lỗi crash: bộ đệm hằng số",
   "Prevents a GPU crash seconds after the world appears.": "Ngăn GPU crash vài giây sau khi thế giới game xuất hiện.",

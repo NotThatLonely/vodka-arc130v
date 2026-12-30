@@ -13,7 +13,7 @@ impl Layout<'_> {
                 Block::Header(version) => {
                     widgets::logo(&mut canvas, t, Point::new(r.x, r.y), ROW);
                     let brand = TextStyle::new(Face::ItalicBlack, 15.0);
-                    let end = left(&mut canvas, r.x + ROW + 7.0, y, "VODKA + Arc G3", brand, t.fg);
+                    let end = left(&mut canvas, r.x + ROW + 7.0, y, "VODKA + Arc 130V", brand, t.fg);
                     let version = fit(version, VALUE, r.right() - end - 10.0);
                     right(&mut canvas, r.right(), y, &version, VALUE, t.muted);
                 }
@@ -22,7 +22,7 @@ impl Layout<'_> {
                     left(&mut canvas, r.x, y, &number, MINIMAL_NUMBER, t.fg);
                     let x = r.right() - beside;
                     widgets::logo(&mut canvas, t, Point::new(x, r.y), MINIMAL_LOGO);
-                    left(&mut canvas, x + MINIMAL_LOGO + 4.0, r.y + MINIMAL_LOGO / 2.0, "Arc G3", MINIMAL_NAME, t.fg);
+                    left(&mut canvas, x + MINIMAL_LOGO + 4.0, r.y + MINIMAL_LOGO / 2.0, "Arc 130V", MINIMAL_NAME, t.fg);
                     let unit = TextStyle { size: MINIMAL_UNIT.size * beside / measure("FPS", MINIMAL_UNIT), ..MINIMAL_UNIT };
                     canvas.text(Point::new(x, baseline(y, MINIMAL_NUMBER)), "FPS", unit, t.muted);
                 }

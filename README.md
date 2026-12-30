@@ -1,4 +1,6 @@
-# VODKA for Intel Arc and NVIDIA RTX (unofficial fork)
+# VODKA for Intel Arc 130V (Xe2) (unofficial fork)
+
+> **This is the Arc 130V port.** It was Arc G3 / Arc B390 (Xe3); it is being ported to Intel Arc 130V (Lunar Lake, Xe2). Status: runs at about 15 fps native, but the picture is broken (see [CONTINUE.md](CONTINUE.md)). Every measurement and "Arc B390" / "Arc G3" remark below, and in the docs and the changelog, was made on the old Xe3 test PC and is kept as history.
 
 This is an unofficial fork of [VODKA by skuza](https://git.gtahub.st/skuza/vodka), based on **v0.9.2** and changed in December 2026, that makes it run on Intel Arc under Windows. Since v0.9.3-arc.1 it runs the game with the Hustler engine by CoinTosser, and since v0.9.4-arc.1 it also runs well on an NVIDIA RTX card. Upstream supports NVIDIA and AMD only. On the test PC below, upstream v0.7.7, where this fork started, lost the GPU seconds after the world appeared, every time.
 
@@ -16,7 +18,7 @@ This is an unofficial fork of [VODKA by skuza](https://git.gtahub.st/skuza/vodka
 - **XeSS frame generation:** 2x to 6x and off can be changed in **F10** while playing, if it was on at launch. XeLL now waits before the game's tick.
 - **5x and 6x are experimental.** Intel's library stops at 4x. This build raises that limit in memory while the game runs, which Intel's licence for the library does not allow. No Intel file is changed or included. An unknown version of the library stays at 4x. Start the game above 4x to switch to 5x or 6x in F10. The idea is FakeMichau's (dlssg-to-xefg).
 - **Overlapping dispatches (experimental):** 3 to 5% more fps on the test PC. Found by D4ZH, seen in Battlemage Unified's port.
-- **Settings → Arc G3** in the launcher has a switch for the short command lists and one for the overlapping dispatches. Both are on by default and exist for testing.
+- **Settings → Arc 130V** in the launcher has a switch for the short command lists and one for the overlapping dispatches. Both are on by default and exist for testing.
 - **Fast simulation** (off by default): distant and hidden people, traffic and sound update less often. It comes from [PengVIn](https://git.gtahub.st/Panzanella/PengVIn) by Panzanella, brought to Windows by LITH's Anachronic.
 - **Saves:** **Pick folder** on the launcher's Saves page also accepts a backup folder kept elsewhere, and a picked folder can be restored over your current saves, which are backed up first.
 
@@ -27,7 +29,7 @@ The measurements, the dead ends and the credits for each fix are in [docs/engine
 | | |
 | --- | --- |
 | Device | MSI Claw 8 EX AI+ |
-| Processor | Intel Arc G3 Extreme, 14 cores |
+| Processor | Intel Arc G3 Extreme, 14 cores (the Xe3 PC; the Arc 130V PC is not described here yet) |
 | Graphics | Intel Arc B390 (Xe3, integrated), driver 32.0.101.9175. NVIDIA RTX 5070 Ti 16 GB in an eGPU box (PCIe 4.0 x4), driver 621.47 |
 | Memory | 32 GB at 8533 MT/s, shared with the graphics |
 | Screen | 1920x1200, 120 Hz |

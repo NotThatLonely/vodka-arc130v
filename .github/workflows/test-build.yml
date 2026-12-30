@@ -1,0 +1,127 @@
+name: Test build (exe only)
+
+# Manual only. Run it from the Actions tab when several fixes are ready to try on the Arc 130V PC.
+# It never runs on a push, so it costs nothing until asked.
+#
+# What comes out is vodka.exe and vodka-launcher.exe, nothing else. Copy them over an installed release
+# (the example is vodka-win64.zip) and leave `shader-replace` and the cache alone: the prepared shaders
+# (`render.pack`, 11 to 15 minutes to make) are made again only when the game's build, a file in
+# `shader-replace` or `PACK` in apps/larp/src/game.rs changes, and the exe is not any of those.
+# The "Shader impact" step below says whether a change touches them.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: 'Commit, tag or branch the PC already runs (for the shader impact check). Empty: the commit before this one.'
+        required: false
+        default: ''
+      full_package:
+        description: 'Also upload the whole vodka-win64.zip (with shader-replace; a new pack on the PC).'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: powershell
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target-ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Shader impact
+        run: |
+          $base = '${{ inputs.base }}'
+          if (-not $base) { $base = (git rev-parse HEAD~1) }
+          git rev-parse --verify "$base^{commit}" | Out-Null
+          $changed = @(git diff --name-only $base HEAD)
+          $pack = (Select-String -Path apps/larp/src/game.rs -Pattern 'const PACK: &str = "(\d+)"').Matches[0].Groups[1].Value
+          $oldPack = (git show "${base}:apps/larp/src/game.rs" | Select-String -Pattern 'const PACK: &str = "(\d+)"').Matches[0].Groups[1].Value
+          $rules = @(
+            @{ Name = 'shader-replace / shaders/replace (a replacement shader)'; Pattern = '^shaders/replace/' },
+            @{ Name = 'larp-shader (the translator: most shaders change)'; Pattern = '^(engine/)?crates/larp-shader/' },
+            @{ Name = 'hustler-pack (the pack maker)'; Pattern = '^engine/crates/hustler-pack/' },
+            @{ Name = 'render root signatures (pipelines are made again)'; Pattern = 'render/rootsig\.rs$' }
+          )
+          $lines = @("### Shader impact against ``$base``", '')
+          $bad = $false
+          foreach ($r in $rules) {
+            $hit = @($changed | Where-Object { $_ -match $r.Pattern })
+            if ($hit.Count) { $bad = $true; $lines += "- :warning: **$($r.Name)**: $($hit.Count) file(s)" } else { $lines += "- ok: $($r.Name): untouched" }
+          }
+          if ($pack -ne $oldPack) { $bad = $true; $lines += "- :warning: **PACK** went from $oldPack to $pack: a new render.pack on the PC" } else { $lines += "- ok: PACK is $pack, as before" }
+          $lines += ''
+          $lines += $(if ($bad) { '**The PC will prepare shaders again with this build. Use the full package, and expect the wait.**' } else { '**Exe only: copy the two files over the installed ones. No shader preparation.**' })
+          $lines | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          $lines | ForEach-Object { Write-Host $_ }
+          "SHADERS_CHANGED=$bad" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pnpm
+        run: npm install --global pnpm@11.21.0
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target-ci
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Build and package
+        run: .\scripts\build-release.ps1 -TargetDir "$env:CARGO_TARGET_DIR" -SkipInstaller
+
+      - name: Take the two programs out
+        run: |
+          $out = 'exe-only'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $zip = Get-ChildItem dist -Filter 'vodka-win64.zip' | Select-Object -First 1
+          if (-not $zip) { throw 'dist has no vodka-win64.zip' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            foreach ($name in 'vodka.exe', 'vodka-launcher.exe') {
+              $e = $z.GetEntry($name)
+              if (-not $e) { throw "$name is not in the package" }
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $out $name), $true)
+            }
+          } finally { $z.Dispose() }
+          $sha = (git rev-parse --short=12 HEAD)
+          @("commit $sha", "shaders changed against base: $env:SHADERS_CHANGED", '', 'Copy vodka.exe and vodka-launcher.exe over the installed ones.', 'Leave shader-replace and the cache folder alone.') | Set-Content "$out\README-test-build.txt"
+          Get-ChildItem $out -Filter *.exe | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content "$out\SHA256SUMS.txt"
+          Get-Content "$out\SHA256SUMS.txt"
+
+      - name: Upload the exe-only files
+        uses: actions/upload-artifact@v4
+        with:
+          name: vodka-arc130v-exe-${{ github.sha }}
+          path: exe-only/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload the full package
+        if: ${{ inputs.full_package }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: vodka-arc130v-full-${{ github.sha }}
+          path: dist/vodka-win64.zip
+          retention-days: 7
+          if-no-files-found: error

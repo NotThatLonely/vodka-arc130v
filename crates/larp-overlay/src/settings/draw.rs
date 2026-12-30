@@ -270,7 +270,7 @@ fn footer(c: &mut Canvas, t: &Theme, view: &SettingsView) {
     let style = TextStyle::new(Face::SemiBold, 14.0);
     let y = FOOT.center().y;
     let mut left = EDGE + text(c, EDGE, y, "VODKA", style, t.muted) + 5.0;
-    left += text(c, left, y, "+ Arc G3", style, t.accent) + 5.0;
+    left += text(c, left, y, "+ Arc 130V", style, t.accent) + 5.0;
     left += text(c, left, y, &fit(&view.version, style, 180.0), style, t.muted) + 22.0;
     let mut x = FOOT.right() - EDGE;
     for hint in view.hints.iter().rev() {

@@ -1,7 +1,7 @@
 export default {
   "Overlapping GPU work (Experimental)": "Üst üste binen GPU işleri (deneysel)",
   "Lets the GPU run small compute jobs side by side.": "GPU’nun küçük hesaplama işlerini aynı anda yapmasını sağlar.",
-  "Arc G3": "Arc G3",
+  "Arc 130V": "Arc 130V",
   "Stability": "Kararlılık",
   "Crash fix: constant buffers": "Çökme düzeltmesi: sabit arabellekleri",
   "Prevents a GPU crash seconds after the world appears.": "Dünya göründükten saniyeler sonra oluşan GPU çökmesini önler.",

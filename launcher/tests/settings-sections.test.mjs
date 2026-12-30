@@ -563,7 +563,7 @@ test('section reset requires confirmation, cannot run through filters and only r
 test('the seven settings tabs link to distinct subviews and expose automatic runtime installation', () => {
   const sections = settingsSections(definitions)
   assert.deepEqual(sections.filter(s => !parents[s.id]).map(s => s.label),
-    ['Graphics', 'Display', 'Arc G3', 'Controls', 'Game', 'Launcher', 'Advanced'])
+    ['Graphics', 'Display', 'Arc 130V', 'Controls', 'Game', 'Launcher', 'Advanced'])
   assert.deepEqual(parents, { keybinds: 'controls', buttons: 'controls', experimental: 'advanced', version: 'launcher' })
   for (const [link, parent] of Object.entries(parents)) {
     assert.ok(sections.find(s => s.id === parent).keys.includes(link))

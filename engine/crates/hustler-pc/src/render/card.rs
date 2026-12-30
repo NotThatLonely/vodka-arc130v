@@ -106,7 +106,12 @@ pub(super) fn vendor() -> u32 {
 }
 
 /// Whether programs can ask for waves of 16 lanes. (Intel's can; NVIDIA's have 32 alone, AMD's 32 and 64.)
+///
+/// `LARP_PC_WAVES16=0` turns it off and `=1` on, whatever the card says. (A test for Xe2: the programs for 16 lanes were chosen on an Arc B390.)
 pub(super) fn waves_of_16(device: &ID3D12Device) -> bool {
+    if let Some(said) = said("LARP_PC_WAVES16") {
+        return said;
+    }
     // SAFETY: the structure this query writes.
     let lanes: D3D12_FEATURE_DATA_D3D12_OPTIONS1 = unsafe { asked(device, D3D12_FEATURE_D3D12_OPTIONS1) };
     lanes.WaveOps.as_bool() && (lanes.WaveLaneCountMin..=lanes.WaveLaneCountMax).contains(&16)

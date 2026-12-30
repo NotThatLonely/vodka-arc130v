@@ -1,7 +1,7 @@
 export default {
   "Overlapping GPU work (Experimental)": "تداخل عمل معالج الرسومات (تجريبي)",
   "Lets the GPU run small compute jobs side by side.": "يتيح لمعالج الرسومات تنفيذ مهام حسابية صغيرة في الوقت نفسه.",
-  "Arc G3": "Arc G3",
+  "Arc 130V": "Arc 130V",
   "Stability": "الاستقرار",
   "Crash fix: constant buffers": "إصلاح التعطل: مخازن الثوابت",
   "Prevents a GPU crash seconds after the world appears.": "يمنع تعطل معالج الرسومات بعد ثوانٍ من ظهور العالم.",

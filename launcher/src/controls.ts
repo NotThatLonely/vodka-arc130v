@@ -471,7 +471,7 @@ export const launchFields: LaunchFieldMeta[] = [
 export const settingsTabs: { id: SettingsTab; label: string }[] = [
   { id: 'graphics', label: 'Graphics' },
   { id: 'display', label: 'Display' },
-  { id: 'arc', label: 'Arc G3' },
+  { id: 'arc', label: 'Arc 130V' },
   { id: 'controls', label: 'Controls' },
   { id: 'game', label: 'Game' },
   { id: 'launcher', label: 'Launcher' },
