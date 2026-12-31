@@ -1,0 +1,129 @@
+# CONTINUE.md — read this first, then work. No prompt is needed.
+
+Hand-over for any agent (Claude, Codex, Gemini, a person) that picks up this repository. Read it top to bottom, read [AGENTS.md](AGENTS.md) (the project rules, which win where they differ), then start at **"What to do now"**. When you stop, update **State** and the **Findings log**, commit, push, so the next agent starts where you stopped.
+
+## Prompt for a new agent (copy this whole block as the first message)
+
+```
+You are continuing work on the repository NotThatLonely/vodka-arc130v (a fork of the game-compatibility
+layer "VODKA", being ported to Intel Arc 130V / Xe2). Clone it, read CONTINUE.md at the repository root
+completely, then AGENTS.md, and follow them. CONTINUE.md holds the state, the ranked causes with online
+research, the experiment table, the rules and the findings log.
+
+Work without asking for direction. In order: (1) check the code builds: run the manual GitHub workflow
+"Test build (full zip)" (`gh workflow run test-build.yml`) and fix compile or workflow errors, because the
+tree was assembled by hand from two source archives and never compiled by the assembler; (2) prepare the
+experiments of CONTINUE.md and write one short message for the PC owner with the exact steps and the
+screenshot to send for each (ask once, not repeatedly); (3) in the meantime read the code paths named there
+and prepare changes for the leading remaining cause, gated by device ID; (4) record every result, including
+negative ones, in the Findings log, update State, commit and push to main. For each commit say whether
+`PACK`, `shaders/replace`, `larp-shader` or `hustler-pack` changed, because that makes the owner's PC
+prepare shaders again (11 to 15 minutes). Do not claim a fix without a screenshot from the Arc 130V PC.
+You cannot compile Rust 1.98.1 or run the game in a cloud sandbox: use GitHub Actions and the owner's PC
+for that, and say what you could not verify.
+```
+
+## Goal
+
+Make this fork of VODKA render correctly and fast on the **Intel Arc 130V (Xe2, Lunar Lake, integrated)**. It came from an Arc B390 (Xe3, "Arc G3") fork. The project is called **Arc 130V** now; old card names stay in measurements, which were made on the Xe3 PC.
+
+## State (update this when you stop)
+
+- `main` is a single root commit that was **assembled by hand** from two community archives for Intel **Xe2**, both made on an **Arc B580** (discrete Xe2) with driver 32.0.101.9261:
+  1. a **correctness** change: the white "flashbang" screen and broken ray-traced lighting/reflections on Xe2. Typed-vs-raw buffer view mismatches (`dxil_scan.rs`, `views.rs`, `bindings.rs`, `pipelines.rs`, `plan.rs`, `rootsig.rs`, `recorder.rs`), traced-ray counters that dropped atomics past element 64 (`RAY_COUNTER_PROGRAMS`, 24 programs, `pack.rs`), water/glass shaders (`Rule::WaveWide`, `FINITE_PRODUCTS`), XeSS texture sharpness and barrier fixes. Every Intel fix has an environment switch (`LARP_WIDE_TYPED_VIEWS`, `LARP_RAW_TABLES`, `LARP_F42_SRV_FLOAT`, `LARP_RAW_RAY_COUNTERS`, each `=0` or `=1`) read through `card::for_intel`, which is a **bisecting tool**.
+  2. a **performance** change: BVH build dispatch overlap (`structures.rs`, `recorder.rs`), nine hand-written 16-lane RT/GI shaders (`shaders/replace/*.compute.hlsl`, built to `shader-replace/wave16/`, packed as `NARROW`), an unpaired shadow program and updated `IN_16` (`hustler-pack`, `larp-shader`), two shaders pinned to `OptProfile::Balanced`.
+  Both claim "no visual regression" on the B580 and a benchmark gain of about +16 % native fps (VIrage `city_60s`, 24.1 to 27.9 fps) for the second. **None of that was measured on the 130V.**
+- **Left out on purpose (discrete-GPU only):** "Ferry" DMA readback for discrete cards (`mapper.rs`, `LARP_PC_RENDER_FERRY`), and a command ring of 512 instead of 256 for discrete Arc (`recorder.rs`). The 130V shares system memory, so an extra DMA copy and a larger ring would cost it speed and memory; those parts are not in this tree. Everything else in both changes applies to Intel in general and is in.
+- The merge touched files that both changes edited (`recorder.rs`, `card.rs`, `pack.rs`, `larp-shader/emit/mod.rs`). Hunk by hunk the two sides did not overlap, but **it was not compiled**: the Rust 1.98.1 toolchain and `dxc` were not available where it was assembled. The first run of the workflow below is also the first compile.
+- **Interaction to watch:** five of the nine hand-written 16-lane programs (`3592426e`, `36f04a4e`, `6d7fe774`, `b58eb3ca`, `f22a76fc`) are also in `RAY_COUNTER_PROGRAMS`, so their ray counters are bound raw while the 16-lane version runs. The two changes were made separately and never ran together; if the picture is wrong only with the performance side, suspect this first (row 2b).
+- The `if rr::on()` guard around a list split in `recorder.rs` (in the performance side) was **not** taken: the correctness side's unconditional version is kept. It would only matter with ray tracing off.
+- **Open item: the original symptom on the 130V** (~15 fps native, left ~25 % of the screen correct, right ~75 % dark overlay, bright areas 100 % white, light through walls) has **not been retested with these fixes**. The fixes target exactly this family of symptoms, so the first thing to do is to test them (see "What to do now").
+- The launcher's updater still points at the upstream release repositories (`launcher/src-tauri/src/updater.rs`). **A test build can offer to "update" itself to another release.** Do not accept it on the test PC; before public use, point it here or switch it off.
+- Texts, docs and the changelog still say Arc B390 / Arc G3 where they describe measurements; only the product label (launcher, overlay, README heading) became "Arc 130V".
+
+## The bug (original report)
+
+On the Arc 130V, before the Xe2 fixes: the **left ~25 % of the screen is perfect** (dark scene), the **right ~75 % has a dark overlay or tint**; outdoors and in lit areas it is **100 % white**; **light seems to pass through walls**; ~15 fps native.
+
+What it says (reasoning): a hard region split means a screen-space or tiled pass; light through walls is missing occlusion (ray tracing finding nothing, or counters wrong); white is exposure far too high because of that. The Xe2 fixes above, especially the ray counters that "silently drop atomic adds past element 64", fit this closely: only the first elements are right, the rest are lost.
+
+## Research: similar problems found online (2026-12-30; read before experimenting)
+
+None is this exact bug; each is a **lead**, ranked by how well it fits. Sources are public pages; check the dates and driver versions yourself.
+
+1. **Xe2 and Xe3 pick different default SIMD widths, and games that assume 32 lanes break on the narrower one.** Mesa's Intel Vulkan driver used a default subgroup size of 16 for Xe2 and raised it to **32 only for Xe3 and newer** (Phoronix, "Intel Xe3 Graphics On Linux See Up To +12.6% Performance From One Line Of Code", Mesa 27.0; Tweaktown reports the same: "Xe2 and older chips keep their old settings"). Mesa also carries a workaround (`anv: workaround apps that assume full subgroups without specifying it`, 2022) and a per-game drirc one for Resident Evil 2, whose occlusion-culling compute shader "lacks proper groupshared memory sync, and needs 32-wide subgroup to work correctly", with the visible result that geometry is removed (Mesa MR 23408). **Why it fits:** this fork translates console (32-lane) shaders; only the programs that use wave operations are pinned with `WaveSize(32)` (`larp-shader` `shader.rs` line ~679). Programs that are not pinned run at whatever the driver chooses, **32 on the B390 and likely 16 on the 130V**. A tiled pass that assumes 32 lanes per group would give a clean, position-dependent split like the one seen (the first tile right, the rest wrong).
+   - Test: pin unpinned compute programs to 32 (and, separately, to 16) in the translator and compare. This changes DXIL: **new pack** (raise `PACK`). (There is no switch for waves of 16 in this tree; the 16-lane programs are chosen at pack time, see `hustler-pack` `IN_16` / `NARROW`.)
+   - Also check `WaveLaneCountMin/Max` as the 130V reports it. On older Intel (Gen12LP) the driver reported a minimum of 16 but ran pixel shaders at 8 (Dawn change "Relax subgroupSizeMin to 8 for D3D12 Intel Gen12LP devices"); a reported width is not proof of the executed width.
+2. **Intel's own open issue: sections "much whiter than they should be" on the Arc 140V.** Black Myth: Wukong, Intel article 000102104 (reviewed 2025-10-23). The only workaround Intel lists is **Global Illumination = Low**; Intel is still investigating. **Why it fits:** same chip family (Lunar Lake, Xe2), same symptom (white), tied to GI, which in this engine is the ray-traced lighting. It says the bug can be in the driver, not in this code. **Test:** ray tracing off / `no-lighting` (table rows 2 and 3).
+3. **Crushed black shadows in DX12 only on Xe2 (Battlemage B580), The Division 2** (Intel article 000102772: absent in DX11, "Intel is investigating"), and **Cyberpunk on B580 under Linux: "sunlight leaking and fog being bright white"** (Intel community thread, December 2024). Both are the same family of symptom: light and shadow resolve wrong in DX12/Vulkan on Xe2. No fix is published. **Take-away:** a driver or compiler bug on Xe2 is plausible; try the **newest and one older driver** (row 8) before rewriting shaders.
+4. **Ray-traced lighting wrong on Xe2 (Battlemage): The Witcher 3 RT GI "no reflected light" and shadows too dark close up, Halo Infinite RT sun shadows corrupt on A770** (Intel threads; the Halo one was fixed in driver 101.5379). Intel's answer in each: update, clean install with DDU, toggle RT GI. **Take-away:** acceleration-structure or ray-query bugs have been fixed by driver updates before; record the driver version in every finding.
+5. **Doom: The Dark Ages, Variable Rate Shading, "intense graphical corruption, specifically on the lower half of the screen"** (Intel article 000101815, Arc A-series). A region-shaped corruption from a screen-space feature. This engine does not use VRS as far as is known; if the renderer turns on a tile-based feature (VRS, tile-based shading rate image, tiled lighting) look for the tile-grid in the broken region.
+6. **Unreal's Lumen: GPU crash from divergent barriers in a compute shader, "most widely reported on Intel hardware"** (Unreal issue UE-273972). A shader whose group barrier sits inside divergent control flow is undefined; narrower waves expose it. **Take-away:** look for `GroupMemoryBarrierWithGroupSync` / LDS fences inside `if` in the translated programs (`lds_fences` is a translator policy for Intel in `vendor.rs`).
+7. **Multithreaded command recording sharing one PSO with stencil testing causes intermittent corruption on Intel D3D12** (Intel article 000103054, reviewed 2026-07-17, "Intel is currently investigating"). Not a fit for a stable split, but note it if the picture flickers between runs.
+
+What the research does **not** show: any published fix that would solve this. The honest reading is that Xe2 has several open DX12 lighting/shadow bugs at Intel's side, plus one well-documented class of game bugs (wrong lane width) where the fix belongs to the application. Treat (1) as the likeliest code-side cause and (2) to (4) as the likeliest driver-side cause. The experiment table separates them: if RT off fixes it, it is (2)/(4) and a workaround may be all that exists; if only a wave-width change fixes it, it is (1) and it is ours to fix.
+
+Links (for the next agent to open): intel.com/content/www/us/en/support/articles/000102104.html · .../000102772/graphics.html · .../000101815.html · .../000103054.html · phoronix.com/news/Intel-Xe3-Subgroup-32 · gitlab.freedesktop.org/mesa/mesa/-/merge_requests/23408 · issues.unrealengine.com/issue/UE-273972 · dawn.googlesource.com (Relax subgroupSizeMin to 8).
+
+## What to do now (in this order; stop at the first that fixes it, then go on to the next bug)
+
+Each experiment is one launch on the Arc 130V PC, **same scene every time** (the benchmark "Busy Streets" or a fixed spot), one screenshot, one line in the Findings log. Settings are environment variables set before starting `vodka.exe`. Ask the PC owner **once**, with the list, and run the rest from the answers.
+
+| # | Experiment | How | Reading |
+| --- | --- | --- | --- |
+| 0 | Plain test of the fixes | Run the workflow, install the zip, let it prepare shaders once (11 to 15 min, **first start only**) | Picture right: done with the bug; go to speed (below). Still wrong: go on. |
+| 1 | Ray counters | `LARP_RAW_RAY_COUNTERS=0`, then default | If 0 breaks it again, this fix is what repairs the 130V. |
+| 2 | Typed/raw views | `LARP_WIDE_TYPED_VIEWS=0`, `LARP_RAW_TABLES=0`, `LARP_F42_SRV_FLOAT=0` (one at a time) | The same, per fix. Keep the ones the 130V needs; if one is not needed and costs speed, gate it by device ID. |
+| 2b | Perf side | `LARP_PC_RENDER_OVERLAP=0` (overlap) and a pack made without the `wave16` folder | Slower or wrong only with them: the 16-lane shaders or the overlap do not suit integrated Xe2. |
+| 3 | Ray tracing off | launcher "Ray tracing: Off" (= `LARP_RT=off`) | If the picture is right with it off, the ray path is still wrong: go to 4. |
+| 4 | RT by part | `LARP_RT=no-shadows`, `no-lighting`, `no-reflections` | The part that fixes it names the ray program (`render/ray_parts.rs`). |
+| 5 | Estimate off | `LARP_RT_ESTIMATE=off`, `LARP_RT_PROBES=off` | The fallback shader is the culprit. |
+| 6 | Policy switches | Settings → Arc 130V (short command lists, overlapping dispatches); `LARP_PC_RENDER_RAYS=0` | A wrong default for Xe2. Make it a device-ID rule. |
+| 7 | Validation | `LARP_D3D12_DEBUG=1`, `LARP_D3D12_DRED=1` | Debug-layer messages name the barrier, descriptor or root-signature fault. |
+| 8 | Lane width | Log `WaveLaneCountMin/Max` on the 130V; pin unpinned compute programs to 32 (then 16) in the translator, device-gated | Research item 1: Xe2 defaults to 16 lanes where Xe3 uses 32. New pack. |
+| 9 | Driver | Record the version; try the newest and one older | A driver bug: note in `engine/docs/INTEL_ARC.md`, workaround by version if needed. |
+
+If none helps, **bisect the passes** (`contact_sheet` in `render/mod.rs`, `engine/docs/history/PC_PASSES.md`): the first pass whose output differs between the left quarter and the rest is the culprit; match the split position to tile sizes in that pass's shaders.
+
+Speed on the 130V (after the picture is right): the B580 numbers do not carry over. Measure the VIrage benchmark (`scripts/virage/compare-virage-runs.py`, see `docs/development/performance.md`) with and without the performance side (row 2b), same settings, and **keep a change only if it is not slower on the 130V and the pictures match** (AGENTS.md: speed claims need a picture check). Shared memory is the likely limit, not shader time.
+
+Rules for fixes:
+
+- Fix the cause for the device, never by hiding it for everyone. Gate by device ID or capability (`crates/larp-gpu/src/vendor.rs`, `render/card.rs`); add an Xe2 row to the test table in `vendor.rs` when you add a rule (there is none yet). Intel fixes are on for all Intel cards by `for_intel`; if one costs speed on Xe3 or Alchemist, narrow it.
+- Keep shaders untouched when you can: a change to `shaders/replace/*.hlsl`, `larp-shader`, `hustler-pack` or `PACK` costs 11 to 15 minutes on the PC.
+- Keep the project's evidence rules (AGENTS.md, `docs/development/`): a picture check next to every speed claim; say what was not tested.
+
+## Test builds (GitHub Actions)
+
+Workflow `.github/workflows/test-build.yml`, **manual only** (Actions, "Test build (full zip)", Run workflow). It never runs on a push. It builds with `scripts/build-release.ps1 -SkipInstaller` and **always uploads the whole `vodka-win64.zip`** with `SHA256SUMS.txt` and `BUILD-INFO.txt` as artifact `vodka-arc130v-<commit>` (14 days).
+
+The prepared shaders (`<cache>/hustler/render.pack`) are made again only when the game's build, a file in `shader-replace`, or `PACK` in `apps/larp/src/game.rs` changes. The first step, "Shader impact", compares with a `base` commit (input; default: the previous commit) and writes to the run summary whether `shaders/replace/`, `larp-shader`, `hustler-pack`, `render/rootsig.rs` or `PACK` changed, so you can tell the PC owner whether the first start will be slow. If it says nothing changed, installing the new zip over the old one keeps the old pack if the owner keeps the cache folder.
+
+How to use it: batch several fixes, run the workflow once (fat-LTO builds are slow), read the summary, hand the artifact and the experiment list to the owner, log the result. The workflow has never been seen to succeed; if it fails, fix it first (likely points: the zip path from `build-release.ps1`, pnpm on the runner, a rustup download).
+
+## Hard rules
+
+- Never commit game files, saves, caches, dumps or private reports. No local paths in public text.
+- Do not replace anything on the PC owner's installation while the game runs.
+- No fix is claimed without a screenshot from the Arc 130V PC. A build that compiles proves nothing about the picture.
+- Do not rewrite the Xe3 measurements; label new numbers with the card.
+- Respect the owner's scope on commits and pushes (pushes to `main` of this repository are allowed).
+- Commit messages end with the attribution lines the harness gives; a pull request ends with an **AI Disclosure** (AGENTS.md).
+
+## Map of the code
+
+- Renderer: `engine/crates/hustler-pc/src/render/` (`recorder.rs`, `rays.rs`, `estimate.rs`, `screen.rs`, `pack.rs`, `views.rs`, `dxil_scan.rs`, `card.rs`), shaders in `engine/crates/hustler-pc/shaders/` (`.hlsl` source, `.dxil` compiled; there is no `dxc` in an agent sandbox, so `.hlsl` changes need CI or a Windows PC).
+- Replacement shaders for the game's programs: `shaders/replace/*.hlsl` (hand-written 16-lane versions are the `wave16` sidecars built by `apps/larp/build.rs`).
+- Translator: `engine/crates/larp-shader` (`emit/by_hash*.rs` per-program rules). Pack maker: `engine/crates/hustler-pack` (`IN_16`, `UNPAIRED_NARROW`).
+- Device policy: `crates/larp-gpu/src/vendor.rs`, `host.rs`. Launcher: `launcher/`. Overlay: `crates/larp-overlay`.
+- Docs: `engine/docs/INTEL_ARC.md` (Xe3 notes so far; add an Xe2 section), `engine/docs/PC_RENDER.md`.
+
+## Sandbox limits seen so far
+
+- The Rust toolchain of `rust-toolchain.toml` (1.98.1) could not be downloaded (the host is blocked), so nothing was compiled or tested in the sandbox. No Windows, no GPU, no `dxc`.
+
+## Findings log (append; newest last)
+
+Format: `date, agent, experiment (table row), result (screenshot or description), what it means / next`.
+
+- 2026-12-31, Claude Sonnet 5.5: replaced the earlier hand merge of two other trees by the two Xe2 archives (correctness + performance), left out the discrete-only parts, renamed to Arc 130V, added this file and the full-zip workflow. No experiment yet. Next: run the workflow, then row 0.

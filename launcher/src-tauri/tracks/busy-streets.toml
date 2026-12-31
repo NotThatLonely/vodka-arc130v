@@ -1,0 +1,11 @@
+# VODKA: heavier roads than those of VIrage, 5,000 to 5,900 draws a frame on average and up to 7,000.
+# Points along the path of its zones/fast-drive, at the height of the recorded camera, that of a truck.
+
+[[include]]
+track = "zones/busy-south"
+
+[[include]]
+track = "zones/busy-middle"
+
+[[include]]
+track = "zones/busy-north"
