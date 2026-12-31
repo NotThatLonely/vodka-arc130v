@@ -31,7 +31,7 @@ jobs:
       run:
         shell: powershell
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}\target-ci
+      CARGO_TARGET_DIR: ${{ runner.temp }}\target-ci
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,9 +77,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target-ci
-          key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
+            ${{ runner.temp }}\target-ci
+          key: cargo2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
+          restore-keys: cargo2-${{ runner.os }}-
 
       - name: Build and package
         run: .\scripts\build-release.ps1 -TargetDir "$env:CARGO_TARGET_DIR" -SkipInstaller
