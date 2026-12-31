@@ -121,6 +121,10 @@ pub enum Target {
     TrafficDensity,
     /// Distant and hidden people, traffic, objects and sound updated less often: 0 off, 1 on.
     FastSimulation,
+    /// How fast the game's own time runs, live (`hustler_pc` `scene::speed`): 1 normal, up to 3. With auto on, it is the most auto may use.
+    GameSpeed,
+    /// The game's speed follows the real frame rate so frame generation does not leave it in slow motion: 0 off, 1 on.
+    AutoSpeed,
     /// How much the F9 performance overlay shows: 0 nothing, 1 how fast, 2 all.
     PerfOverlay,
     /// F9 performance overlay size relative to the monitor's text scale.
@@ -167,7 +171,8 @@ impl Target {
             Target::FirstPersonFov => Some("game"),
             Target::ScreenEffect(_) => Some("on"),
             Target::DisplayMode => Some("borderless"),
-            Target::Hdr | Target::FastSimulation => Some("off"),
+            Target::Hdr | Target::FastSimulation | Target::AutoSpeed => Some("off"),
+            Target::GameSpeed => Some("1.0x"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale | Target::MenuScale => {
                 Some("100%")
             }
@@ -215,6 +220,8 @@ impl Target {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::FastSimulation
+            | Target::GameSpeed
+            | Target::AutoSpeed
             | Target::PerfOverlay
             | Target::PanelScale
             | Target::PanelPosition
@@ -436,6 +443,15 @@ const OPACITIES: &[Choice] = &[
     c("80%", 0.80), c("85%", 0.85), c("90%", 0.90), c("95%", 0.95), c("100%", 1.0),
 ];
 
+const GAME_SPEEDS: &[Choice] = &[
+    c("1.0x", 1.0),
+    c("1.25x", 1.25),
+    c("1.5x", 1.5),
+    c("1.75x", 1.75),
+    c("2.0x", 2.0),
+    c("2.5x", 2.5),
+    c("3.0x", 3.0),
+];
 const DENSITY_SCALE: &[Choice] = &[
     c("0%", 0.0),
     c("10%", 0.10),
@@ -927,6 +943,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: DENSITY_SCALE,
         when: When::Now,
         env: Some("LARP_TRAFFIC_DENSITY"),
+    },
+    Setting {
+        key: "game_speed",
+        page: Page::Picture,
+        label: "Game speed",
+        about: "Runs the game's own time faster, live, for when a low real frame rate (with frame generation on) leaves everything in slow motion. With Auto speed on, this is the most Auto may use.",
+        target: Target::GameSpeed,
+        choices: GAME_SPEEDS,
+        when: When::Now,
+        env: Some("LARP_GAME_SPEED"),
+    },
+    Setting {
+        key: "auto_speed",
+        page: Page::Picture,
+        label: "Auto speed",
+        about: "Measures how long the game's frames really take and raises the game's speed just enough that time runs at its normal pace, up to Game speed.",
+        target: Target::AutoSpeed,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_AUTO_SPEED"),
     },
     Setting {
         key: "fast_simulation",

@@ -139,6 +139,13 @@ const SMOOTHNESS: Group = options("Smoothness and response", &[
     row("frame_generator", "Frame generation type",
         "What makes the added frames. DLSS needs a GeForce RTX 40 or 50. Both need DLSS or XeSS upscaling too.")
         .when(|v| v("frame_generation") > 0.0),
+    row("game_speed", "Game speed",
+        "Runs the game's time faster, at any moment. Use it when frame generation leaves the game in slow motion \
+         because the real frame rate is low. With Auto speed on this is the most it may use.")
+        .slider(),
+    row("auto_speed", "Auto speed",
+        "Measures how long the game's frames really take and speeds the game up just enough to keep time at its \
+         normal pace, up to Game speed."),
     row("reflex", "NVIDIA Reflex",
         "Lowers input delay. Boost also keeps the card at its highest clock. With DLSS frame generation it is \
          always on."),
