@@ -122,7 +122,6 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         Target::Field { .. } => text.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).map(f64::from),
         Target::DrawScale => part(text, 0.2, 1.5),
         Target::CrowdDensity | Target::TrafficDensity => part(text, 0.0, 1.5),
-        Target::GameSpeed => text.trim_end_matches(['x', 'X']).parse::<f64>().ok().filter(|v| (1.0..=3.0).contains(v)),
         Target::DisplayMode => match word.as_str() {
             "windowed" | "window" | "0" => Some(0.0),
             "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" | "1" => Some(1.0),
@@ -281,8 +280,6 @@ fn tell(o: &Opt) {
         Target::FirstPersonFov => engine::view_angle::set(value.map(|v| v as f32).filter(|&v| v > 0.0)),
         Target::CrowdDensity => engine::crowds::set_people(value.map(|v| v as f32)),
         Target::TrafficDensity => engine::crowds::set_cars(value.map(|v| v as f32)),
-        Target::GameSpeed => crate::scene::speed::most(value.map(|v| v as f32)),
-        Target::AutoSpeed => crate::scene::speed::auto(value == Some(1.0)),
         Target::ScreenEffect(effect) => engine::effects::keep(effect, value != Some(0.0)),
         Target::PerfOverlay => crate::panels::figures(value.unwrap_or(0.0) as u8),
         Target::FrameWarp => warp::ask(value == Some(1.0)),

@@ -43,10 +43,6 @@ pub(super) trait World {
     }
     /// The simulation's speed: 1 is normal, 0 stands it still.
     fn time_scale(&self, _scale: f32) {}
-    /// The step of time the title simulated for the frame, in seconds; none: not known.
-    fn frame_dt(&self) -> Option<f32> {
-        None
-    }
     /// The wind's speed; a negative one hands the wind back to the title.
     fn wind_speed(&self, _speed: f32) {}
     /// For a ped, the title keeps one hiding per script that asked, and the
@@ -161,9 +157,6 @@ impl World for Natives<'_> {
     }
     fn time_scale(&self, scale: f32) {
         self.call(Native::SetTimeScale, &mut cells(&[u64::from(scale.to_bits())]), 1, 0);
-    }
-    fn frame_dt(&self) -> Option<f32> {
-        Some(self.frame_step())
     }
     fn wind_speed(&self, speed: f32) {
         self.call(Native::SetWindSpeed, &mut cells(&[u64::from(speed.to_bits())]), 1, 0);

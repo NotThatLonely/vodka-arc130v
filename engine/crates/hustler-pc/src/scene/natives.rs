@@ -32,8 +32,6 @@ const SCRIPT_CALL_HEAD: [u8; 14] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x
 /// The title's frame number (a dword) and the player ped's pointer, in its data.
 const FRAME_NUMBER: usize = 0xa94_37ac;
 const PLAYER_PED: usize = 0xab5_6e38;
-/// The step of time (seconds, a float) the title simulated for the frame; the weather reads it too (`larp_game` `hooks`, `frame_dt`).
-pub(super) const FRAME_DT: usize = 0xabb_ef4c;
 /// In the calling thread's block of the title's thread-local data: the
 /// current script's thread, its id, and a byte that is 0 until the script
 /// machine is ready.
@@ -251,12 +249,6 @@ pub(super) struct Cells(pub(super) [u64; 16]);
 pub(super) struct Natives<'a>(&'a Hook);
 
 impl Natives<'_> {
-    /// The step of time the title simulated for the last frame, in seconds.
-    pub(super) fn frame_step(&self) -> f32 {
-        // SAFETY: a float in the title's data, inside the image (`install` checked its place), read as the title writes it.
-        unsafe { ((self.0.base + FRAME_DT) as *const f32).read_volatile() }
-    }
-
     /// Calls the title's handler of `native` with `argc` argument cells and
     /// `retc` result cells, and gives the results.
     pub(super) fn call(&self, native: Native, args: &mut Cells, argc: usize, retc: usize) -> Cells {
@@ -413,7 +405,7 @@ pub(super) fn install(blake3_hex: &str, base: usize, info: &larp_pe::ImageInfo) 
         return Err(format!("the title's PE timestamp is {}, the addresses know {TIMESTAMP} (1.0.2.1) only", info.timestamp));
     }
     let size = info.size_of_image as usize;
-    if [SCRIPT_CALL + SCRIPT_CALL_HEAD.len(), FRAME_NUMBER + 4, PLAYER_PED + 8, FRAME_DT + 4].iter().any(|&end| end > size) {
+    if [SCRIPT_CALL + SCRIPT_CALL_HEAD.len(), FRAME_NUMBER + 4, PLAYER_PED + 8].iter().any(|&end| end > size) {
         return Err("the image is too small for the hook's offsets".into());
     }
     // SAFETY: inside the mapped image.
