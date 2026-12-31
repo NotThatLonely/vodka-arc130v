@@ -156,7 +156,27 @@ fn said(name: &str) -> Option<bool> {
 
 /// What this process has of the card's own memory, and how much of it Windows gives it (beyond that, some of it is put away elsewhere).
 pub(super) fn memory_used() -> Option<[u64; 2]> {
-    memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)
+    let [used, room] = memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)?;
+    Some([used, room.min(shared_cap())])
+}
+
+/// The most of the PC's memory an integrated Intel card is allowed to count as its room, in bytes: 7.9 GiB unless `LARP_UMA_VRAM_CAP_MB` says another
+/// size (`0`: no cap). Windows gives such a card a budget of what the player lets it share (12 to 13 GB of 15.6 GB on the Arc 130V), and the reclaim
+/// that waits for the budget to run short (`short`, kept memory going back at once, textures placed beside the card) then comes only when the PC pages.
+/// Counting less room makes the same lossless reclaim start earlier. It frees memory that is only kept; it refuses nothing, and what the game needs
+/// is still given.
+fn shared_cap() -> u64 {
+    static CAP: OnceLock<u64> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        let asked = std::env::var("LARP_UMA_VRAM_CAP_MB").ok().and_then(|text| text.trim().parse::<u64>().ok());
+        let uma_intel = get().is_some_and(|card| intel() && is_uma(&card.device));
+        match asked {
+            Some(0) => u64::MAX,
+            Some(mb) if uma_intel => mb << 20,
+            _ if uma_intel => 7900 << 20,
+            _ => u64::MAX,
+        }
+    })
 }
 
 /// How long each of the card's engines has worked for this process so far, in tenths of a microsecond, as Windows counts it for any card.
