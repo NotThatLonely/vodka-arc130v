@@ -608,6 +608,10 @@ fn build_for_adapter(
     if launch.ds_lightbar != "dynamic" && !launch.ds_lightbar.is_empty() {
         child.env("LARP_DS_LIGHTBAR", &launch.ds_lightbar);
     }
+    // Not managed, as with the Arc fixes: a `LARP_UMA_STREAM_CAP` set by hand still reaches the game when this is off.
+    if launch.arc_uma_stream_cap {
+        child.env("LARP_UMA_STREAM_CAP", "1");
+    }
     if let Some(mb) = launch.kept_mips_mb {
         child.env("LARP_KEPT_MIPS_MB", mb.to_string());
     }

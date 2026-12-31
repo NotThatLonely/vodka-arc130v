@@ -626,12 +626,18 @@ extern "system" fn begin(bytes: usize, _memory: usize) -> bool {
         let budget = figures.budget.load(Relaxed);
         // The engine shows less detail of what matters least of a kind that is over its budget. The pool itself stays as large as it is: what has to
         // be there, such as a map or a phone, comes out of it too, and has nobody to make room for it.
-        if let Some(target) = asked.and_then(|asked| asked.target).filter(|&target| target < budget) {
+        let target = asked.and_then(|asked| asked.target);
+        if let Some(target) = target.filter(|&target| target < budget) {
             for i in 0..10 {
                 let share = figure(place::SHARES + 8 * i);
                 share.store(lowered(share.load(Relaxed), target, budget), Relaxed);
             }
             tracing::info!("streamed memory: the engine aims for {} MiB, in a pool of {} MiB", target >> 20, budget >> 20);
+        } else if let Some(target) = target {
+            // (A target that is not below the pool changes nothing; saying so shows why a setting seemed to do nothing.)
+            tracing::info!("streamed memory: a target of {} MiB is not below the pool of {} MiB, so nothing is lowered", target >> 20, budget >> 20);
+        } else {
+            tracing::info!("streamed memory: no target is asked for; the pool is {} MiB", budget >> 20);
         }
         let awaited = asked.map_or((|_, _| false) as fn(usize, usize) -> bool, |asked| asked.awaited);
         POOL.set(Mutex::new(Pool::new(at, bytes, figures, awaited))).is_ok()
