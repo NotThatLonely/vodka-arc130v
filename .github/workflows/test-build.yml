@@ -31,7 +31,7 @@ jobs:
       run:
         shell: powershell
     env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}\target-ci
+      CARGO_TARGET_DIR: ${{ github.workspace }}\..\target-ci
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,7 +77,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            ${{ runner.temp }}\target-ci
+            ${{ github.workspace }}\..\target-ci
           key: cargo2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
           restore-keys: cargo2-${{ runner.os }}-
 
