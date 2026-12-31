@@ -3,7 +3,7 @@ name: Test build (full zip)
 # Manual only. Run it from the Actions tab when several fixes are ready to try on the Arc 130V PC.
 # It never runs on a push, so it costs nothing until asked.
 #
-# What comes out is always the whole release zip (vodka-win64.zip, with shader-replace) and its checksum.
+# What comes out is always the whole release, laid out exactly as vodka-win64.zip is (the artifact's own zip has vodka.exe, shader-replace, scripts ... at its top).
 # The prepared shaders (`render.pack`, 11 to 15 minutes to make) are made again only when the game's build,
 # a file in `shader-replace` or `PACK` in apps/larp/src/game.rs changes. The "Shader impact" step says
 # whether a commit does that, so you know in advance whether the first start will be slow.
@@ -84,21 +84,23 @@ jobs:
       - name: Build and package
         run: .\scripts\build-release.ps1 -TargetDir "$env:CARGO_TARGET_DIR" -SkipInstaller
 
-      - name: Checksum
+      - name: Lay the release out as the zip is
         run: |
           $zip = Get-ChildItem dist -Filter 'vodka-win64.zip' | Select-Object -First 1
           if (-not $zip) { throw 'dist has no vodka-win64.zip' }
-          New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item $zip.FullName out/vodka-win64.zip
+          # The artifact is itself a zip: put the release's files at its top, so that downloading it gives the same
+          # layout as an installed vodka-win64.zip (vodka.exe, vodka-launcher.exe, shader-replace, scripts, ...).
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath out -Force
+          if (-not (Test-Path out/vodka.exe)) { throw 'vodka.exe is not at the top of the package' }
           $sha = (git rev-parse --short=12 HEAD)
-          "$((Get-FileHash out/vodka-win64.zip -Algorithm SHA256).Hash.ToLower())  vodka-win64.zip" | Set-Content out/SHA256SUMS.txt
-          @("commit $sha", "shaders changed against base: $env:SHADERS_CHANGED") | Set-Content out/BUILD-INFO.txt
-          Get-Content out/SHA256SUMS.txt
+          Copy-Item $zip.FullName "$env:RUNNER_TEMP/vodka-win64.zip"
+          "$((Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower())  vodka-win64.zip (commit $sha, shaders changed against base: $env:SHADERS_CHANGED)" | Write-Host
+          Get-ChildItem out | Select-Object -First 20 | ForEach-Object { Write-Host $_.Name }
 
-      - name: Upload the release zip
+      - name: Upload the release (same layout as vodka-win64.zip)
         uses: actions/upload-artifact@v4
         with:
-          name: vodka-arc130v-${{ github.sha }}
+          name: vodka-win64-arc130v-${{ github.sha }}
           path: out/
           retention-days: 14
           if-no-files-found: error

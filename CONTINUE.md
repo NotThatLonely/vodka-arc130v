@@ -96,7 +96,7 @@ Rules for fixes:
 
 ## Test builds (GitHub Actions)
 
-Workflow `.github/workflows/test-build.yml`, **manual only** (Actions, "Test build (full zip)", Run workflow). It never runs on a push. It builds with `scripts/build-release.ps1 -SkipInstaller` and **always uploads the whole `vodka-win64.zip`** with `SHA256SUMS.txt` and `BUILD-INFO.txt` as artifact `vodka-arc130v-<commit>` (14 days).
+Workflow `.github/workflows/test-build.yml`, **manual only** (Actions, "Test build (full zip)", Run workflow). It never runs on a push. It builds with `scripts/build-release.ps1 -SkipInstaller` and **always uploads the whole release laid out like `vodka-win64.zip`** (the downloaded artifact zip has `vodka.exe`, `shader-replace/`, `scripts/` ... at its top) as artifact `vodka-win64-arc130v-<commit>` (14 days).
 
 The prepared shaders (`<cache>/hustler/render.pack`) are made again only when the game's build, a file in `shader-replace`, or `PACK` in `apps/larp/src/game.rs` changes. The first step, "Shader impact", compares with a `base` commit (input; default: the previous commit) and writes to the run summary whether `shaders/replace/`, `larp-shader`, `hustler-pack`, `render/rootsig.rs` or `PACK` changed, so you can tell the PC owner whether the first start will be slow. If it says nothing changed, installing the new zip over the old one keeps the old pack if the owner keeps the cache folder.
 
