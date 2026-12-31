@@ -161,6 +161,11 @@ pub(crate) fn card_memory() -> u64 {
     card::get().map_or(0, |card| card.memory)
 }
 
+/// Whether the card shares the PC's memory with the processor (an integrated one). False if there is no card yet.
+pub(crate) fn card_is_uma() -> bool {
+    card::get().is_some_and(|card| card::is_uma(&card.device))
+}
+
 /// What the game has of the card's memory, and what Windows gives it.
 pub(crate) fn card_memory_used() -> Option<[u64; 2]> {
     card::memory_used()
