@@ -403,6 +403,21 @@ impl Tracker {
         })
     }
 
+    /// Whether any tracked subresource is currently away from [`Layout::Home`].
+    pub(crate) fn any_away_from_home(&self) -> bool {
+        self.states.values().any(|s| s.now.iter().any(|&l| l != Layout::Home))
+    }
+
+    /// Whether any texture transitions or global memory barriers are waiting to be emitted.
+    pub(crate) fn has_pending_work(&self) -> bool {
+        !self.pending.changes.is_empty() || self.memory
+    }
+
+    /// Whether a global memory barrier is queued (either explicitly or via depth twin handover).
+    pub(crate) fn has_pending_memory(&self) -> bool {
+        self.memory || self.pending.changes.iter().any(|c| c.hands_over())
+    }
+
     /// The engine says how a part of a texture is used from here on: shaders write it, or not. `now`: the change is due (a list of ours is
     /// being recorded, and it is no target the part becomes, which binding it sees to).
     pub(crate) fn state(&mut self, tex: &Arc<Tex>, range: Range, written: bool, now: bool) {
@@ -417,6 +432,9 @@ impl Tracker {
             Self::turn(&mut self.pending.disjoint(), &mut self.memory, self.states.get_mut(&tex.id).expect("just there"), range, |_, _| to);
         }
         if self.bound.iter().any(|b| b.tex.id == tex.id) {
+            if !now && to == Layout::Home {
+                self.bound.retain(|b| b.tex.id != tex.id);
+            }
             self.settled = false;
         }
     }
@@ -549,24 +567,27 @@ impl Tracker {
         self.states.get(&tex.id).map_or(Layout::Home, |s| s.now[subresource])
     }
 
-    /// Puts the barriers that wait into the list.
+    /// Puts the barriers that wait into the list. Returns `true` iff any barrier was actually emitted.
     #[inline]
-    pub(crate) fn emit(&mut self, list: &ID3D12GraphicsCommandList7) {
+    pub(crate) fn emit(&mut self, list: &ID3D12GraphicsCommandList7) -> bool {
         if self.pending.changes.is_empty() {
             if self.memory {
-                self.counts.emitted += u64::from(put(list, true, &[]));
+                let did = put(list, true, &[]);
+                self.counts.emitted += u64::from(did);
                 self.forget();
+                return did;
             }
-            return;
+            return false;
         }
-        self.emit_textures(list);
+        self.emit_textures(list)
     }
 
-    fn emit_textures(&mut self, list: &ID3D12GraphicsCommandList7) {
+    fn emit_textures(&mut self, list: &ID3D12GraphicsCommandList7) -> bool {
         let changes = &self.pending.changes;
         let starts = &mut self.pending.before;
         starts.push(self.pending.batch);
         let (before, after) = (&mut self.before, &mut self.after);
+        let mut emitted = false;
         for (n, &from) in starts.iter().enumerate() {
             let of = &changes[from..starts.get(n + 1).copied().unwrap_or(changes.len())];
             // What hands texels to twins or back has the copy between two barriers: both sides at home, then where they go.
@@ -593,12 +614,16 @@ impl Tracker {
                 }
             }
             let hands = of.iter().filter(|c| c.hands_over()).count() as u64;
-            self.counts.emitted += u64::from(put(list, self.memory && n == 0 || hands != 0, before));
+            let did = put(list, self.memory && n == 0 || hands != 0, before);
+            emitted |= did;
+            self.counts.emitted += u64::from(did);
             before.clear();
             if hands != 0 {
                 of.iter().filter(|c| c.hands_over()).for_each(|c| hand_over(list, c));
                 self.counts.handed += hands;
-                self.counts.emitted += u64::from(put(list, true, after));
+                let did = put(list, true, after);
+                emitted |= did;
+                self.counts.emitted += u64::from(did);
                 after.clear();
             }
         }
@@ -606,7 +631,18 @@ impl Tracker {
         clear_scratch(before);
         clear_scratch(after);
         self.forget();
+        emitted
     }
+}
+
+fn parse_carry_layouts(val: Option<&str>) -> bool {
+    !val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off"))
+}
+
+/// Whether `go_on()` carries off-`Home` layouts across split command lists (`LARP_OPT_CARRY_LAYOUTS`, default `true`).
+pub(crate) fn carry_layouts_on() -> bool {
+    static CARRY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CARRY.get_or_init(|| parse_carry_layouts(std::env::var("LARP_OPT_CARRY_LAYOUTS").ok().as_deref()))
 }
 
 #[cfg(test)]
@@ -1078,5 +1114,47 @@ mod tests {
         }
         let said = gpu.complaints();
         assert!(said.is_empty(), "{}", said.join(" | "));
+    }
+
+    #[test]
+    fn tracker_helpers_report_home_pending_stale_bindings_and_emit_status() {
+        assert!(parse_carry_layouts(None));
+        assert!(parse_carry_layouts(Some("1")));
+        assert!(parse_carry_layouts(Some("true")));
+        assert!(!parse_carry_layouts(Some("0")));
+        assert!(!parse_carry_layouts(Some("false")));
+        assert!(!parse_carry_layouts(Some("OFF")));
+
+        let Some(gpu) = Gpu::get() else { return };
+        let textures = Textures::new(&gpu.device).expect("textures");
+        let tex = texture(&textures, 1, 1, 28, TARGET | UNORDERED);
+        let mut t = Tracker::default();
+        assert!(!t.any_away_from_home());
+        assert!(!t.has_pending_work());
+
+        t.bind(&[Bound { tex: tex.clone(), range: Range::whole(&tex), layout: Layout::Target }]);
+        assert!(t.any_away_from_home());
+        assert!(t.has_pending_work());
+        assert!(!t.has_pending_memory());
+
+        // A non-immediate return-to-Home state clears stale target binding.
+        t.state(&tex, Range::whole(&tex), false, false);
+        assert!(t.bound.is_empty());
+        assert!(!t.settled);
+
+        gpu.run(|l| {
+            assert!(t.emit(l), "pending target barrier emits");
+            assert!(!t.emit(l), "subsequent emit without changes does nothing");
+            t.memory();
+            assert!(t.has_pending_work());
+            assert!(t.has_pending_memory());
+            assert!(t.emit(l), "global memory barrier emits");
+            assert!(!t.emit(l));
+            t.leave();
+            assert!(t.emit(l));
+        });
+        assert!(!t.any_away_from_home());
+        assert!(!t.has_pending_work());
+        assert!(gpu.complaints().is_empty());
     }
 }

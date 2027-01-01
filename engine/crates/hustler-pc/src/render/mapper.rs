@@ -253,10 +253,19 @@ impl Mapper {
             let queue: ID3D12CommandQueue = device.CreateCommandQueue(&desc).map_err(err("the mapping queue"))?;
             (queue, device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(err("the mapping fence"))?)
         };
+        let discrete = !super::card::is_uma(device);
+        let ferry_on = match std::env::var("LARP_PC_RENDER_FERRY").as_deref().map(str::trim) {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => carries || discrete,
+        };
+        if ferry_on && !carries {
+            tracing::info!("PC renderer: Ferry DMA readback queue enabled on discrete GPU (LARP_PC_RENDER_FERRY=0 disables)");
+        }
         let made = Arc::new(Mapper {
             queue,
             carrier: carries.then(|| Carrier::new(device)).transpose()?,
-            ferry: (carries && std::env::var_os("LARP_PC_RENDER_FERRY").is_none_or(|v| v != "0")).then(|| Ferry::new(device)).transpose()?,
+            ferry: ferry_on.then(|| Ferry::new(device)).transpose()?,
             lines: OnceLock::new(),
             fence,
             pending: Mutex::new(Pending { rows: Vec::new(), copies: Vec::new(), value: 1, asleep: false, wanted: false }),

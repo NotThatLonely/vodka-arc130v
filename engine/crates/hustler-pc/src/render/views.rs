@@ -1368,6 +1368,103 @@ impl Views {
         (v.form == Form::Raw).then(|| (v.address + u64::from(v.shift), v.bytes() - u64::from(v.shift)))
     }
 
+    /// Resource identity key for dispatch overlap disjointness checks (`Some((0, _))` = null/unbound,
+    /// `None` = unknown/unbacked resource requiring bail-out; bit 63 distinguishes textures from buffer GPU VAs).
+    ///
+    /// # Safety
+    /// As [`Self::read`].
+    pub(crate) unsafe fn resource_key(&self, slot: u32, va: u64, record: u64) -> Option<(u64, bool)> {
+        let slot_fallback = |va_fallback: u64| -> (u64, bool) {
+            if slot != u32::MAX && slot != NULL {
+                let v = self.va(slot);
+                if v != 0 {
+                    return (v, self.is_typed_uav(slot));
+                }
+                let shard = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(keep) = shard.get(&slot) {
+                    return match keep {
+                        Keep::Ours(tex) => ((1u64 << 63) | u64::from(tex.id), false),
+                        Keep::File(tex) => {
+                            let raw = windows::core::Interface::as_raw(tex.resource()) as u64;
+                            ((1u64 << 63) | (1u64 << 62) | (raw & ((1u64 << 62) - 1)), false)
+                        }
+                    };
+                }
+            }
+            (va_fallback, false)
+        };
+        if record == 0 {
+            return Some(slot_fallback(va));
+        }
+        // SAFETY: the caller's.
+        let Some(says) = (unsafe { self.read(record) }) else {
+            return Some(slot_fallback(0));
+        };
+        match says {
+            Says::Constant { address, size } => {
+                if address == 0 || size == 0 {
+                    Some((0, false))
+                } else {
+                    let k = self.space.va(self.space.title_address(address));
+                    (k != 0).then_some((k, false))
+                }
+            }
+            Says::Shader { resource, desc } | Says::Unordered { resource, desc } => {
+                let unordered = matches!(says, Says::Unordered { .. });
+                match resource.what() {
+                    None => Some((0, unordered)),
+                    Some(What::Buffer { address, bytes }) => {
+                        let words = desc.unwrap_or_else(|| whole_buffer(bytes, unordered));
+                        let addr = self.space.title_address(address);
+                        match decode::buffer(&words, unordered, addr) {
+                            Ok(v) => {
+                                let k = self.space.va(v.address + u64::from(v.shift));
+                                (k != 0).then_some((k, unordered))
+                            }
+                            Err(Why::Nothing | Why::Empty) => Some((0, unordered)),
+                            Err(_) => None,
+                        }
+                    }
+                    Some(What::Texture { address, .. }) => {
+                        if let Some(tex) = self.textures.get(resource.object) {
+                            Some(((1u64 << 63) | u64::from(tex.id), unordered))
+                        } else if unordered {
+                            None
+                        } else {
+                            let tag = if files::is_handle(address) { address } else { resource.object as u64 };
+                            Some(((1u64 << 63) | (1u64 << 62) | (tag & ((1u64 << 62) - 1)), false))
+                        }
+                    }
+                }
+            }
+            Says::Placed { unordered, resource, desc } => {
+                let address = self.space.title_address(u64::from(desc[10]) | u64::from(desc[11]) << 32);
+                if resource[0] == D3D12_RESOURCE_DIMENSION_BUFFER.0 as u32 {
+                    if address == 0 {
+                        return Some((0, unordered));
+                    }
+                    let words: [u32; 10] = desc[..10].try_into().ok()?;
+                    match decode::buffer(&words, unordered, address) {
+                        Ok(v) => {
+                            let k = self.space.va(v.address + u64::from(v.shift));
+                            (k != 0).then_some((k, unordered))
+                        }
+                        Err(Why::Nothing | Why::Empty) => Some((0, unordered)),
+                        Err(_) => None,
+                    }
+                } else if address == 0 {
+                    Some((0, unordered))
+                } else if let Some(obj) = self.textures.target_at(address).or_else(|| self.textures.copied_at(address)) {
+                    self.textures.get(obj).map(|tex| ((1u64 << 63) | u64::from(tex.id), unordered))
+                } else if unordered {
+                    None
+                } else {
+                    Some(((1u64 << 63) | (1u64 << 62) | (address & ((1u64 << 62) - 1)), false))
+                }
+            }
+        }
+    }
+
     /// The bytes a view shows, whatever its kind and format: their address and number. None of a texture.
     ///
     /// # Safety

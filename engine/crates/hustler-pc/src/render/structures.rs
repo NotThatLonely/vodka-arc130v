@@ -113,7 +113,7 @@ impl Recorder {
             let list = self.list();
             self.mark(clock::STRUCTURES, || "structures for rays".into());
             self.tracker.memory();
-            self.tracker.emit(&list);
+            self.overlap.emit(&mut self.tracker, &list);
             for (&from, &to) in from.iter().zip(to) {
                 let (Some((_, Some(source))), Some((room, _))) = (r.rays.at(from), r.rays.at(to)) else {
                     r.why("a structure to be made smaller that was never built, or has no memory of ours");
@@ -127,6 +127,7 @@ impl Recorder {
                 debug_assert!(room != 0);
                 self.longer();
                 self.list().CopyRaytracingAccelerationStructure(to, from, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
+                self.worked = true;
                 r.rays.made_small(from, to);
                 r.rays.counts.made_small.fetch_add(1, Relaxed);
             }
@@ -221,7 +222,7 @@ impl Recorder {
             self.barriers();
             let (list, r) = (self.list(), self.shared());
             self.tracker.memory();
-            self.tracker.emit(&list);
+            self.overlap.emit(&mut self.tracker, &list);
             for (end, buffer, bytes) in r.rays.all() {
                 listing::keep(&list, &r.device, end.into(), buffer, 0, bytes);
             }
@@ -456,9 +457,12 @@ impl Recorder {
                 list.SetComputeRootShaderResourceView(2, step.from[1]);
                 list.SetComputeRootUnorderedAccessView(3, step.to);
                 list.SetComputeRootUnorderedAccessView(4, if step.beside != 0 { step.beside } else { step.to });
-                if !(crate::render::recorder::overlaps() && self.overlapping([step.groups, 1, 1])) {
+                if super::super::overlap::wanted_independent() {
+                    self.overlapping([step.groups, 1, 1]);
+                } else {
                     list.Dispatch(step.groups, 1, 1);
                 }
+                self.worked = true;
             }
         }
     }
@@ -476,7 +480,7 @@ impl Recorder {
         let list = self.list();
         self.mark(clock::STRUCTURES, || "structures for rays".into());
         self.tracker.memory();
-        self.tracker.emit(&list);
+        self.overlap.emit(&mut self.tracker, &list);
         // SAFETY: the caller's list; buffers that live as long as it runs; programs of ours, whose root signature has these parameters.
         unsafe {
             if !batch.unpacking.is_empty() {
@@ -501,6 +505,7 @@ impl Recorder {
                     InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
                 });
                 self.list().BuildRaytracingAccelerationStructure(&desc, size.as_ref().map(std::slice::from_ref));
+                self.worked = true;
             }
             let list = self.list();
             rays::barrier(&list);

@@ -559,6 +559,11 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
                 if Path::new(crate::pcsetup::SHADOW_OD).file_name()? != nested {
                     return None;
                 }
+            } else if name == "wave16" {
+                let nested = iter.next()?.as_os_str().to_str()?;
+                if !nested.ends_with(".compute.dxil") || !update_shader_name(nested) {
+                    return None;
+                }
             } else if !update_shader_name(name) {
                 return None;
             }
@@ -649,12 +654,38 @@ fn restart_with_clean_pack(
             }
         }
     }
+    let w16_parent = dir.join("wave16");
+    if w16_parent.try_exists()? {
+        let meta = fs::symlink_metadata(&w16_parent)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            ensure!(meta.file_attributes() & 0x400 == 0, "Linked wave16 directory");
+        }
+        ensure!(meta.is_dir(), "Invalid wave16 directory");
+        for entry in fs::read_dir(&w16_parent)? {
+            let entry = entry?;
+            let fname = entry.file_name();
+            let lower = fname.to_string_lossy().to_ascii_lowercase();
+            let rel = Path::new("wave16").join(&fname);
+            if !incoming.contains(&Path::new("wave16").join(&lower))
+                && lower.ends_with(".compute.dxil")
+                && update_shader_name(&lower)
+                && entry.file_type()?.is_file()
+            {
+                stale.push(rel);
+            }
+        }
+    }
     if stale.is_empty() {
         return restart();
     }
     let backup = tempfile::Builder::new().prefix("vodka-previous-shaders-").tempdir_in(root)?;
     if stale.iter().any(|p| p == od) {
         fs::create_dir(backup.path().join("nvidia-od"))?;
+    }
+    if stale.iter().any(|p| p.parent() == Some(Path::new("wave16"))) {
+        fs::create_dir(backup.path().join("wave16"))?;
     }
     let mut moved = Vec::new();
     let result = (|| {

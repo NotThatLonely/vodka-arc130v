@@ -865,6 +865,8 @@ pub(crate) struct Recorder {
     bench: Option<structures::Bench>,
     /// The light under skin is being drawn, and Ray Reconstruction wants to know what it changes ([`rr::skin`]).
     skin: Option<rr::skin::Run>,
+    /// Resource keys written/read by dispatches since the last global memory barrier (`Mode::Safe`).
+    overlap: Overlap,
 }
 
 /// Reads a `T` of the context.
@@ -901,15 +903,92 @@ fn cut() -> u32 {
     static CUT: OnceLock<u32> = OnceLock::new();
     *CUT.get_or_init(|| {
         let said = std::env::var("LARP_PC_RENDER_CUT").ok().and_then(|v| v.trim().parse::<u32>().ok());
-        said.or_else(|| super::card::intel().then_some(256)).filter(|&n| n != 0).unwrap_or(u32::MAX)
+        said.or_else(|| {
+            super::card::intel().then(|| {
+                if super::card::get().is_some_and(|c| !super::card::is_uma(&c.device)) { 512 } else { 256 }
+            })
+        })
+        .filter(|&n| n != 0)
+        .unwrap_or(u32::MAX)
     })
 }
 
-/// Whether dispatches are recorded as indirect calls of one. Intel's graphics queue runs plain ones one after another, also without a barrier between
-/// them, and these beside each other. (Vodka's `LARP_DISPATCH_OVERLAP`; found by D4ZH.)
-pub(super) fn overlaps() -> bool {
-    static OVERLAPS: OnceLock<bool> = OnceLock::new();
-    *OVERLAPS.get_or_init(|| super::card::for_intel("LARP_PC_RENDER_OVERLAP"))
+/// Maximum table entries scanned per dispatch for `Mode::Safe` overlap checks.
+const MAX_TABLE_SCAN: usize = 32;
+/// Maximum tracked UAV writes / reads between barriers before bailing out to sentinel.
+const MAX_OVERLAP_UAVS: usize = 256;
+const MAX_OVERLAP_READS: usize = 512;
+
+/// Tracks resource identities written and read between global memory barriers for `Mode::Safe`.
+#[derive(Default)]
+struct Overlap {
+    /// Resource keys written by dispatches since the last memory barrier (`[u64::MAX]` sentinel = bail out).
+    uavs: Vec<u64>,
+    /// Resource keys read by dispatches since the last memory barrier.
+    reads: Vec<u64>,
+    scan_uavs: Vec<u64>,
+    scan_reads: Vec<u64>,
+}
+
+impl Overlap {
+    #[inline]
+    fn clear(&mut self) {
+        self.uavs.clear();
+        self.reads.clear();
+    }
+
+    #[inline]
+    fn poisoned(&self) -> bool {
+        self.uavs.first() == Some(&u64::MAX)
+    }
+
+    #[inline]
+    fn poison(&mut self) -> bool {
+        self.uavs.clear();
+        self.uavs.push(u64::MAX);
+        self.reads.clear();
+        false
+    }
+
+    /// Emits `tracker` barriers into `list`, clearing overlap hazard state iff a memory barrier ran.
+    #[inline]
+    fn emit(&mut self, tracker: &mut Tracker, list: &ID3D12GraphicsCommandList7) -> bool {
+        let mem = tracker.has_pending_memory();
+        let did = tracker.emit(list);
+        if did && mem {
+            self.clear();
+        }
+        did
+    }
+
+    #[inline]
+    fn push_scan(dst: &mut Vec<u64>, key: u64) {
+        if key != 0 && !dst.contains(&key) {
+            dst.push(key);
+        }
+    }
+
+    fn record(&mut self) -> bool {
+        let raw_waw = self.scan_uavs.iter().chain(&self.scan_reads).any(|k| self.uavs.contains(k));
+        let war = self.scan_uavs.iter().any(|k| self.reads.contains(k));
+        for &uav in &self.scan_uavs {
+            if !self.uavs.contains(&uav) {
+                if self.uavs.len() >= MAX_OVERLAP_UAVS {
+                    return self.poison();
+                }
+                self.uavs.push(uav);
+            }
+        }
+        for &read in &self.scan_reads {
+            if !self.reads.contains(&read) {
+                if self.reads.len() >= MAX_OVERLAP_READS {
+                    return self.poison();
+                }
+                self.reads.push(read);
+            }
+        }
+        !(raw_waw || war)
+    }
 }
 
 impl Recorder {
@@ -954,6 +1033,7 @@ impl Recorder {
             ring: (0, BLOCK),
             bench: None,
             skin: None,
+            overlap: Overlap::default(),
         })
     }
 
@@ -1094,30 +1174,72 @@ impl Recorder {
         self.targets_of = None;
         self.runs.clear();
         self.beside.clear();
+        self.overlap.clear();
         self.tables.iter_mut().flatten().for_each(|t| t.dirty = true);
     }
 
     /// One more thing goes into the list. `true`: into another one, as it is long enough ([`cut`]), and nothing is set there.
     fn longer(&mut self) -> bool {
         self.length += 5;
-        // (A query ends in the list it began in.)
-        let on = self.length >= cut() && self.asking.is_empty();
-        if on {
-            self.go_on();
-        }
-        on
+        // (A query ends in the list it began in, and a skin run keeps its picture's targets.)
+        let on = self.length >= cut() && self.asking.is_empty() && self.skin.is_none();
+        if on { self.go_on() } else { false }
     }
 
-    /// Goes on in another list of ours, which runs right behind the open one: what is known of textures stays so.
-    fn go_on(&mut self) {
+    /// Goes on in another list of ours, which runs right behind the open one: what is known of textures stays so
+    /// unless layout carrying is disabled (`LARP_OPT_CARRY_LAYOUTS=0`).
+    fn go_on(&mut self) -> bool {
+        if !self.asking.is_empty() || self.skin.is_some() {
+            return false;
+        }
+        if !super::layouts::carry_layouts_on() {
+            match self.r.lists.open(self.compute_queue) {
+                Ok(fresh) => {
+                    let loose = self.loose;
+                    self.end();
+                    self.loose = loose;
+                    self.fresh(fresh);
+                    self.worked = false;
+                    self.tracker.enter();
+                    return true;
+                }
+                Err(why) => {
+                    self.r.why(&why);
+                    return false;
+                }
+            }
+        }
         match self.r.lists.open(self.compute_queue) {
             Ok(fresh) => {
                 if let Some(open) = self.open.take() {
-                    self.close(open);
+                    let r = self.shared();
+                    r.views.settle();
+                    if self.worked || self.tracker.has_pending_work() {
+                        self.tracker.emit(&open.list);
+                        let read = self.tracker.written();
+                        if self.compute_queue {
+                            read.iter().for_each(|t| self.put_in_place(&open.list, t));
+                        } else {
+                            r.textures.wrote(read);
+                        }
+                        self.close(open);
+                        self.worked = false;
+                    } else {
+                        self.tally.wasted += 1;
+                        // SAFETY: a list of ours, recorded on this thread.
+                        let _ = unsafe { open.list.Close() };
+                        r.lists.waste(open);
+                    }
+                    self.overlap.clear();
+                    self.tell();
                 }
                 self.fresh(fresh);
+                true
             }
-            Err(why) => self.r.why(&why),
+            Err(why) => {
+                self.r.why(&why);
+                false
+            }
         }
     }
 
@@ -1146,12 +1268,13 @@ impl Recorder {
     /// Our list ends here, if one is open: it runs in front of the engine's list it was begun for.
     pub(crate) fn end(&mut self) {
         self.loose = false;
+        self.overlap.clear();
         let Some(mut open) = self.open.take() else { return };
         let r = self.shared();
         self.end_queries(&open.list);
-        let read = self.tracker.leave();
         r.views.settle();
-        if self.worked {
+        if self.worked || self.tracker.any_away_from_home() {
+            let read = self.tracker.leave();
             if let Some(clock) = clock::running() {
                 clock.mark(&mut open, clock::HOME, || "back to the layouts between lists".into());
             }
@@ -1174,6 +1297,7 @@ impl Recorder {
             let _ = unsafe { open.list.Close() };
             r.lists.waste(open);
         }
+        self.worked = false;
         self.tell();
     }
 
@@ -1401,8 +1525,8 @@ impl Recorder {
             if self.program.as_ref().is_some_and(|(_, p)| p.waits) {
                 self.tracker.memory();
             }
+            self.overlap.emit(&mut self.tracker, commands(&self.open));
             let list = commands(&self.open);
-            self.tracker.emit(list);
             let counted = if listing::on() { listing::count(list) } else { None };
             let mut drawn = true;
             let began = slow::begins();
@@ -1476,8 +1600,7 @@ impl Recorder {
                 self.write_down(pipe, "LEFT OUT (arguments)", None, None, None);
                 return;
             }
-            let list = commands(&self.open);
-            self.tracker.emit(list);
+            self.overlap.emit(&mut self.tracker, commands(&self.open));
             let role = self.role();
             let nothing = role == Some(Role::Misses) && self.misses_nothing(pipe);
             if nothing || role == Some(Role::Glass) {
@@ -1491,9 +1614,16 @@ impl Recorder {
             }
             let began = slow::begins();
             match indirect {
-                None if overlaps() && self.overlapping(groups) => {}
-                None => commands(&self.open).Dispatch(groups[0], groups[1], groups[2]),
+                None => {
+                    let disjoint = super::overlap::mode() != super::overlap::Mode::Safe || self.can_overlap_plan(pipe, &made.plan);
+                    if super::overlap::wanted_safe(disjoint) {
+                        self.overlapping(groups);
+                    } else {
+                        commands(&self.open).Dispatch(groups[0], groups[1], groups[2]);
+                    }
+                }
                 Some(address) => {
+                    self.overlap.poison();
                     if !self.indirect(2, address) {
                         return;
                     }
@@ -1541,16 +1671,173 @@ impl Recorder {
         }
     }
 
-    /// A dispatch as the only one of an indirect call ([`overlaps`]). False: nothing was recorded.
-    pub(super) fn overlapping(&mut self, groups: [u32; 3]) -> bool {
+    /// A dispatch as the only one of an indirect call ([`super::overlap`]), using lock-free table upload room.
+    pub(super) fn overlapping(&mut self, groups: [u32; 3]) {
+        let (at, to) = self.room(12, 16);
         let r = self.shared();
-        let Ok((m, at)) = r.uploads.take(12, 4) else { return false };
-        // SAFETY: twelve mapped bytes that are this list's; a signature of ours; the open list.
-        unsafe {
-            ((m.cpu + at as usize) as *mut [u32; 3]).write(groups);
-            commands(&self.open).ExecuteIndirect(&r.signatures[2], 1, &m.resource, at, None, 0);
+        // SAFETY: `self.room(12, 16)` provides 12 writable bytes at 16-byte-aligned offset `at`
+        // inside `r.views.tables.resource`, retained by `r.pieces` until `Ends` retires this frame.
+        unsafe { super::overlap::execute(commands(&self.open), &r.signatures[2], &r.views.tables.resource, at, to, groups) };
+    }
+
+    unsafe fn entry_resource_info(&self, n: usize, i: usize, entry: u32) -> Option<(u64, bool)> {
+        let t = &self.tables[n][i];
+        let r = self.shared();
+        if t.run != NONE {
+            let place = t.run.saturating_add(entry);
+            if place >= TITLE {
+                return Some((0, false));
+            }
+            // SAFETY: persistent engine record table lives for the session.
+            let record = unsafe { get::<u64>(r.engine.views) } + 32 * u64::from(place);
+            let slot = r.views.of(place);
+            // SAFETY: `record` is a live persistent engine record.
+            return unsafe { r.views.resource_key(slot, 0, record) };
         }
-        true
+        let Some(&c) = t.cells.get(entry as usize) else {
+            return Some((0, false));
+        };
+        // SAFETY: `c.record` is the bound engine record for this table entry.
+        unsafe { r.views.resource_key(c.slot, c.va, c.record) }
+    }
+
+    /// Scans `plan` bindings to determine if this dispatch is disjoint from prior dispatches since the last memory barrier.
+    ///
+    /// # Safety
+    /// Caller holds the context thread for `self.ctx`, and `arguments()` succeeded for `pipe` and `plan`.
+    unsafe fn can_overlap_plan(&mut self, pipe: Pipe, plan: &Plan) -> bool {
+        if self.overlap.poisoned() {
+            return false;
+        }
+        // SAFETY: caller's contract.
+        let Some(roots) = (unsafe { pipe.roots(self.ctx) }) else {
+            return self.overlap.poison();
+        };
+        self.overlap.scan_uavs.clear();
+        self.overlap.scan_reads.clear();
+        let mut scanned = 0usize;
+        let mut scanned_tables = 0u8;
+        let r = self.shared();
+        let (_, _, shader, unordered) = pipe.values();
+
+        macro_rules! scan_entry {
+            ($slot:expr, $entry:expr, $is_uav:expr) => {
+                scanned += 1;
+                if scanned > MAX_TABLE_SCAN {
+                    return self.overlap.poison();
+                }
+                if let Some(i) = roots.table_at($slot) {
+                    // SAFETY: caller's contract.
+                    let Some((key, _)) = (unsafe { self.entry_resource_info(1, i, $entry) }) else {
+                        return self.overlap.poison();
+                    };
+                    let dst = if $is_uav { &mut self.overlap.scan_uavs } else { &mut self.overlap.scan_reads };
+                    Overlap::push_scan(dst, key);
+                }
+            };
+        }
+        macro_rules! scan_roots {
+            ($views:expr, $range:expr, $base:expr, $is_uav:expr) => {
+                let (first, count) = $range;
+                for v in $views {
+                    scanned += 1;
+                    if scanned > MAX_TABLE_SCAN {
+                        return self.overlap.poison();
+                    }
+                    let idx = v.slot.wrapping_sub(first);
+                    if idx < count {
+                        let address = r.space.title_address(ctx!(self, $base + 8 * usize::from(idx)));
+                        if address != 0 {
+                            let va = r.space.va(address);
+                            if va == 0 {
+                                return self.overlap.poison();
+                            }
+                            let dst = if $is_uav { &mut self.overlap.scan_uavs } else { &mut self.overlap.scan_reads };
+                            Overlap::push_scan(dst, va);
+                        }
+                    }
+                }
+            };
+        }
+
+        for stage in &plan.stages {
+            if !stage.structures.is_empty() || stage.heap_raw_uav != super::dxil_scan::HeapRawUav::None {
+                return self.overlap.poison();
+            }
+            for run in &stage.uavs {
+                for &(_, v) in &run.views {
+                    scan_entry!(v.slot, v.entry, true);
+                }
+            }
+            scan_roots!(&stage.root_uavs, roots.unordered, unordered, true);
+            for run in &stage.srvs {
+                for &(_, v) in &run.views {
+                    scan_entry!(v.slot, v.entry, false);
+                }
+            }
+            for v in &stage.raw_srvs {
+                scan_entry!(v.slot, v.entry, false);
+            }
+            for v in &stage.cbvs {
+                scan_entry!(v.slot, v.entry, false);
+            }
+            scan_roots!(&stage.root_srvs, roots.shader, shader, false);
+            if let Some(w) = &stage.words {
+                for &(_, from) in &w.from {
+                    if let Source::Table { slot, .. } = from {
+                        let Some(i) = roots.table_at(slot) else { continue };
+                        if scanned_tables & (1 << i) != 0 {
+                            continue;
+                        }
+                        scanned_tables |= 1 << i;
+                        let t = &self.tables[1][i];
+                        let count = if t.run != NONE {
+                            if t.layout == 0 {
+                                return self.overlap.poison();
+                            }
+                            // SAFETY: table layout lives with its program.
+                            let declared = unsafe { get::<u16>(t.layout + 8) };
+                            if declared == 0 {
+                                return self.overlap.poison();
+                            }
+                            usize::from(declared)
+                        } else {
+                            t.cells.len()
+                        };
+                        if scanned + count > MAX_TABLE_SCAN {
+                            return self.overlap.poison();
+                        }
+                        scanned += count;
+                        for entry in 0..count as u32 {
+                            // SAFETY: caller's contract.
+                            let Some((key, is_uav)) = (unsafe { self.entry_resource_info(1, i, entry) }) else {
+                                return self.overlap.poison();
+                            };
+                            let dst = if is_uav { &mut self.overlap.scan_uavs } else { &mut self.overlap.scan_reads };
+                            Overlap::push_scan(dst, key);
+                        }
+                    }
+                }
+            }
+        }
+        for &(slot, entry) in &plan.slot_entries {
+            let Some(i) = roots.table_at(slot) else { continue };
+            if scanned_tables & (1 << i) != 0 {
+                continue;
+            }
+            scanned += 1;
+            if scanned > MAX_TABLE_SCAN {
+                return self.overlap.poison();
+            }
+            // SAFETY: caller's contract.
+            let Some((key, is_uav)) = (unsafe { self.entry_resource_info(1, i, entry) }) else {
+                return self.overlap.poison();
+            };
+            let dst = if is_uav { &mut self.overlap.scan_uavs } else { &mut self.overlap.scan_reads };
+            Overlap::push_scan(dst, key);
+        }
+
+        self.overlap.record()
     }
 
     unsafe fn indirect(&mut self, kind: usize, address: u64) -> bool {

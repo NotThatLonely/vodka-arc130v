@@ -130,6 +130,37 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DISPLAY",
 ];
 
+/// The file of extra environment variables, next to the launcher.
+const EXTRA_ENV_FILE: &str = "extra-env.txt";
+
+/// Reads `NAME=VALUE` lines (`#` starts a comment; blank lines and lines without `=` are skipped). A name must be letters, digits and `_`, and
+/// not start with a digit; anything else is skipped so a typo cannot break the launch. Later lines win.
+fn parse_extra_env(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else { continue };
+        let name = name.trim();
+        let value = value.trim().trim_matches('"');
+        let valid = !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid {
+            continue;
+        }
+        out.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        out.push((name.to_owned(), value.to_owned()));
+    }
+    out
+}
+
+fn extra_env(path: &Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(path).map(|t| parse_extra_env(t.trim_start_matches('\u{feff}'))).unwrap_or_default()
+}
+
 /// A `LARP_*` variable (its name in upper case) the launcher owns: cleared before each launch
 /// so a value from an earlier run or the launcher's own environment cannot leak into this one.
 /// Any other `LARP_*` variable is a user's diagnostic or tuning override and passes through.
@@ -618,6 +649,10 @@ fn build_for_adapter(
     if let Some(cap) = launch.dstorage_cache_gb {
         child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
     }
+    // Extra switches the person wrote in `extra-env.txt` next to the launcher, one `NAME=VALUE` per line. They come last, so they win.
+    for (name, value) in extra_env(&root.join(EXTRA_ENV_FILE)) {
+        child.env(name, value);
+    }
 
     if kind == Kind::Shaders {
         return Ok(child);
@@ -681,5 +716,16 @@ mod sdl_switch_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod extra_env_tests {
+    use super::parse_extra_env;
+
+    #[test]
+    fn reads_names_and_values_and_skips_the_rest() {
+        let got = parse_extra_env("# a comment\nLARP_PC_ROWS_LOOKED=0\n\n  A_B_C = \"1\" \n9BAD=1\nno equals\nBAD NAME=1\nA_b_c=2\n");
+        assert_eq!(got, vec![("LARP_PC_ROWS_LOOKED".into(), "0".into()), ("A_b_c".into(), "2".into())]);
     }
 }

@@ -499,6 +499,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn narrow_compute_with_own_bindings_uses_its_own_face() {
+        use super::super::bindings::tests::COMPUTE;
+        let usual = Data::of(COMPUTE).with_words(3).written();
+        let narrow = Data::of(COMPUTE).with_words(7).written();
+        let programs = [(9, 3, 0, usual, b"usual".to_vec()), (9, 3, 3, narrow, b"enginehook".to_vec())];
+        let p_off = pack("narrow-own-off", &programs).in_waves_of_16(false);
+        let u = p_off.find(9, Stage::Compute).unwrap();
+        assert_eq!((&u.code[..], u.bindings.word_count()), (&b"usual"[..], 4));
+        let p_on = pack("narrow-own-on", &programs).in_waves_of_16(true);
+        let n = p_on.find(9, Stage::Compute).unwrap();
+        assert_eq!((&n.code[..], n.bindings.word_count()), (&b"enginehook"[..], 8));
+    }
+
+    #[test]
     fn a_file_that_is_no_pack_is_refused() {
         let good = written(&[(1, 2, 0, vec![1, 2], vec![3])]);
         assert_eq!(index(&good).unwrap().len(), 1);

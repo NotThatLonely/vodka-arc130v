@@ -686,3 +686,76 @@ fn blocks_of_memory_are_used_again() {
     drop(other);
     assert_eq!(lock(&all.0).1, 8192 + 4096);
 }
+
+#[test]
+fn kept_retention_policy_and_headroom_scale_for_large_discrete_gpus() {
+    // Non-discrete or <=10 GiB keeps legacy unbounded steady-state retention unless overridden.
+    assert_eq!(kept_limit(None, false, Some(8 << 30)), None);
+    assert_eq!(kept_limit(None, false, Some(16 << 30)), None);
+    // Discrete >10 GiB bounds kept textures to (budget / 24).clamp(384 MiB, 768 MiB) + 8192 count.
+    assert_eq!(kept_limit(None, true, Some(8 << 30)), Some((384 << 20, KEPT_MAX_COUNT)));
+    assert_eq!(kept_limit(None, true, Some(12 << 30)), Some((512 << 20, KEPT_MAX_COUNT)));
+    assert_eq!(kept_limit(None, true, Some(24 << 30)), Some((768 << 20, KEPT_MAX_COUNT)));
+    assert_eq!(kept_limit(None, true, None), Some((384 << 20, KEPT_MAX_COUNT)));
+    // LARP_PC_FILES_KEPT_MB=0 disables steady-state cap; positive value overrides byte cap.
+    assert_eq!(kept_limit(Some(0), true, Some(12 << 30)), None);
+    assert_eq!(kept_limit(Some(256), true, Some(12 << 30)), Some((256 << 20, KEPT_MAX_COUNT)));
+
+    // Trim reserve scales to max(1 GiB, min(15% budget, 1792 MiB)) and sits strictly above short_margin.
+    for budget in [4u64 << 30, 8 << 30, 11 << 30, 12 << 30, 16 << 30] {
+        let reserve = trim_reserve(budget);
+        let short = super::super::card::short_margin(budget);
+        assert!(reserve >= RESERVE && reserve <= RESERVE_MAX, "budget {budget}: reserve {reserve}");
+        assert!(reserve > short, "budget {budget}: reserve {reserve} must exceed short_margin {short}");
+    }
+    assert_eq!(trim_reserve(12 << 30), 1792 << 20);
+    assert_eq!(super::super::card::short_margin(12 << 30), 1280 << 20);
+}
+
+#[test]
+fn store_kept_cap_evicts_oldest_by_bytes_and_count_and_tracks_pending_bytes() {
+    let Some(b) = Bench::new() else { return };
+    let key = described(3, 512, 512, 1, 10, 98);
+    let layout = tiles::layout(&key).expect("layout");
+    let mut store = Store::default();
+    let name = |index| Name { path: 7, index, first: 0 };
+
+    // Release an unrealized texture first (0 bytes until placed), then realize it and refresh.
+    let pending = Tex::new(&b.port.card, &key, &layout, 0);
+    assert!(store.enter(name(0), key, &pending));
+    store.leave(name(0), &pending);
+    assert_eq!(store.kept_bytes, 0);
+    assert!(store.pending_bytes.contains(&name(0)));
+    assert!(pending.there().is_some());
+    store.refresh_pending();
+    assert!(store.pending_bytes.is_empty());
+    let tex_bytes = store.kept_bytes;
+    assert!(tex_bytes > 0);
+
+    // Add two more placed textures, then trim by byte cap and count cap in LRU order.
+    let t1 = Tex::new(&b.port.card, &key, &layout, 0);
+    assert!(t1.there().is_some() && store.enter(name(1), key, &t1));
+    store.leave(name(1), &t1);
+    let t2 = Tex::new(&b.port.card, &key, &layout, 0);
+    assert!(t2.there().is_some() && store.enter(name(2), key, &t2));
+    store.leave(name(2), &t2);
+    assert_eq!((store.kept.len(), store.kept_bytes), (3, tex_bytes * 3));
+
+    let mut evicted = Vec::new();
+    assert_eq!(store.trim_to(tex_bytes * 2, usize::MAX, &mut evicted), 1);
+    assert_eq!(evicted.len(), 1);
+    assert!(Arc::ptr_eq(&evicted[0], &pending));
+    assert!(!store.named.contains_key(&name(0)));
+
+    evicted.clear();
+    assert_eq!(store.trim_to(u64::MAX, 1, &mut evicted), 1);
+    assert_eq!(evicted.len(), 1);
+    assert!(Arc::ptr_eq(&evicted[0], &t1));
+    assert!(!store.named.contains_key(&name(1)));
+    assert_eq!(store.kept.len(), 1);
+    assert!(store.named.contains_key(&name(2)));
+
+    drop((pending, t1, t2, evicted));
+    b.port.settle();
+    b.quiet();
+}

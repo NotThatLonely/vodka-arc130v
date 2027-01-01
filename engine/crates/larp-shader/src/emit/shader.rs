@@ -540,6 +540,9 @@ pub(crate) struct Shader {
     /// `wave_size` is what suits the host: no lane of the program asks which wave it is in
     /// (see [`super::with_waves_of_16`]).
     pub any_wave: bool,
+    /// Force flat `[group, 1, 1]` thread-group declaration so unpinned quad-using compute
+    /// shaders preserve linear thread ordering across host wave widths (`>= 16`).
+    pub force_flat_group: bool,
     /// Thread-group shared memory, in dwords.
     pub lds_dwords: u32,
     lds: Option<V>,
@@ -553,6 +556,9 @@ impl Shader {
     pub fn flat_group(&self) -> bool {
         if self.any_wave {
             return false;
+        }
+        if self.force_flat_group {
+            return self.threads.is_some() && self.mesh.is_none();
         }
         match (self.threads, self.wave_size, self.mesh) {
             (Some(t), Some(wave), None) => {
@@ -642,6 +648,7 @@ impl Shader {
             threads: None,
             wave_size: None,
             any_wave: false,
+            force_flat_group: false,
             lds_dwords: 0,
             lds: None,
             main,
@@ -1333,15 +1340,24 @@ impl Shader {
                 }
             }
         }
+        let is_compute =
+            self.threads.is_some() && self.mesh.is_none() && self.geometry.is_none() && !self.pixel;
+        self.m.set_compute_stage(is_compute);
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
+            if is_compute && let Some(threads) = self.threads {
+                self.m.reduce_uniform_atomic_adds(threads);
+            }
             if (self.threads.is_some() || self.pixel)
-                && self.mesh.is_none()
                 && self.geometry.is_none()
                 && passes & super::bitcode::opt::GUARDS != 0
             {
-                self.m.guard_material_work();
+                if self.mesh.is_none() {
+                    self.m.guard_material_work();
+                } else {
+                    self.m.guard_material_work_uniform_only();
+                }
             }
             let used = self.m.usage();
             for (flag, used) in [

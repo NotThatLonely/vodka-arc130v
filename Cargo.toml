@@ -15,6 +15,8 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
+enginehook-decompiler = { path = "engine/crates/enginehook-decompiler" }
+enginehook-shader-tuning = { path = "engine/crates/enginehook-shader-tuning" }
 hustler-input = { path = "engine/crates/hustler-input" }
 hustler-pack = { path = "engine/crates/hustler-pack" }
 hustler-pc = { path = "engine/crates/hustler-pc" }

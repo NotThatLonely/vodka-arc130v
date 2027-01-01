@@ -268,8 +268,8 @@ impl Recorder {
                 return;
             }
             self.mark(clock::CLEARS, || "clears".into());
+            self.overlap.emit(&mut self.tracker, commands(&self.open));
             let list = commands(&self.open);
-            self.tracker.emit(list);
             let value = |view: usize| {
                 let texture = get::<usize>(view + 8);
                 let tracker = get::<usize>(get::<usize>(r.engine.trackers) + 8 * usize::from(get::<u16>(texture + 0x12)) - 8);
@@ -361,7 +361,7 @@ impl Recorder {
         self.reach("a copy", to, len);
         self.reach("a copy", from, len);
         let list = self.list();
-        self.tracker.emit(&list);
+        self.overlap.emit(&mut self.tracker, &list);
         r.space.the_card_writes(to, len);
         while len != 0 {
             let place = |a: u64| r.space.place_of_any(a).ok_or_else(|| "bytes outside the title's space".to_owned());
@@ -421,7 +421,7 @@ impl Recorder {
         written.iter().for_each(|t| self.tracker.visit(t, Range::whole(t)));
         self.mark(clock::COPIES, || "rows for the title's processor".into());
         let list = self.list();
-        self.tracker.emit(&list);
+        self.overlap.emit(&mut self.tracker, &list);
         for t in &written {
             if !self.brought_back(&list, t) {
                 self.put_in_place(&list, t);
@@ -563,7 +563,7 @@ impl Recorder {
             std::ptr::copy_nonoverlapping(get::<*const u8>(from + end::OBJECT), (m.cpu + at as usize) as *mut u8, len as usize);
             self.reach("an update", address, len);
             let list = self.list();
-            self.tracker.emit(&list);
+            self.overlap.emit(&mut self.tracker, &list);
             r.space.the_card_writes(address, len);
             while len != 0 {
                 let (buffer, place) = r.space.place_of_any(address).ok_or("bytes outside the title's space")?;
@@ -800,7 +800,7 @@ impl Recorder {
             }
         }
         let list = self.list();
-        self.tracker.emit(&list);
+        self.overlap.emit(&mut self.tracker, &list);
         list
     }
 
@@ -935,7 +935,7 @@ impl Recorder {
                 let r = self.shared();
                 self.barriers();
                 let list = self.list();
-                self.tracker.emit(&list);
+                self.overlap.emit(&mut self.tracker, &list);
                 self.reach("a clock's result", to, 8);
                 match (r.queries.clock(&r.device), r.space.place_of_any(to)) {
                     (Ok((heap, n)), Some((buffer, at))) => {
@@ -1002,7 +1002,7 @@ impl Recorder {
             };
             self.barriers();
             let list = self.list();
-            self.tracker.emit(&list);
+            self.overlap.emit(&mut self.tracker, &list);
             for (from, count) in runs {
                 let to = address + 8 * u64::from(from);
                 self.reach("a query's result", to, 8 * u64::from(count));

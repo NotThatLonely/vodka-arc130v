@@ -343,6 +343,9 @@ pub(crate) struct Module {
     /// A pixel program ([`Self::set_pixel_stage`]): what the passes of
     /// `LARP_GFX_REG_OPT` are for.
     pixel_stage: bool,
+    /// A compute program (`threads.is_some() && !pixel && mesh.is_none() && geometry.is_none()`):
+    /// gates Intel-only `with_intel_narrow_compute` optimizations (`CrossBlockAndRemat`, RO LICM).
+    compute_stage: bool,
     /// `LARP_ABI_WIDE_LOADS` and `LARP_GFX_REG_OPT` as this module takes
     /// them (`None`: as the environment says); tests set both ways.
     abi_wide: Option<bool>,
@@ -626,6 +629,10 @@ impl Module {
 
     pub fn set_pixel_stage(&mut self) {
         self.pixel_stage = true;
+    }
+
+    pub fn set_compute_stage(&mut self, on: bool) {
+        self.compute_stage = on;
     }
 
     #[cfg(test)]

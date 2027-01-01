@@ -540,9 +540,21 @@ function Get-ShaderOutput([IO.FileInfo]$source, [string]$name) {
     $output
 }
 
-# Only this compute shader has an unoptimized Blackwell variant. Keep the
-# relative paths explicit so an old or unrelated output cannot enter the ZIP.
+# Only this compute shader has an unoptimized Blackwell variant, plus the
+# audited Wave16 RT/GI sidecars for Intel Arc. Keep the relative paths explicit
+# so an old or unrelated output cannot enter the ZIP.
 $shadowName = '191ecaed66eea3b1.compute.dxil'
+$wave16Names = @(
+    '02737aba304c298a.compute.dxil',
+    '0873f80dd84a3c5c.compute.dxil',
+    '3592426e3e9142d8.compute.dxil',
+    '36f04a4ed0ad1d9b.compute.dxil',
+    '6d7fe7745ab9c6d8.compute.dxil',
+    '940c2635dc1312f4.compute.dxil',
+    'b58eb3ca6ee46427.compute.dxil',
+    'f22a76fcb967ee59.compute.dxil',
+    'f607780aa8e502d0.compute.dxil'
+)
 $shaderFiles = [ordered]@{}
 foreach ($source in $sources) {
     $name = if ($source.Extension -eq '.hlsl') {
@@ -558,6 +570,14 @@ foreach ($source in $sources) {
             throw "Blackwell shader '$odName' is identical to the optimized shader. Rebuild before packaging."
         }
         $shaderFiles[$odName] = $od
+    }
+    if ($wave16Names -contains $name) {
+        $w16Name = "wave16/$name"
+        $w16 = Get-ShaderOutput $source $w16Name
+        if ((Get-FileHash -LiteralPath $w16.FullName).Hash -eq (Get-FileHash -LiteralPath $shaderFiles[$name].FullName).Hash) {
+            throw "Wave16 shader '$w16Name' is identical to the Wave32 shader. Rebuild before packaging."
+        }
+        $shaderFiles[$w16Name] = $w16
     }
 }
 
@@ -652,6 +672,16 @@ if (Test-Path -LiteralPath $release) {
                     }
                     continue
                 }
+                if ($item.Name -eq 'shader-replace' -and $file.PSIsContainer -and $file.Name -eq 'wave16' -and
+                    -not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    foreach ($w16 in Get-ChildItem -LiteralPath $file.FullName -Force) {
+                        if ($w16.PSIsContainer -or ($w16.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                            $w16.Name -notin $wave16Names) {
+                            throw "Move '$($w16.FullName)' out of the release folder before rebuilding."
+                        }
+                    }
+                    continue
+                }
                 if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
                     $file.Name -notmatch $subfolders[$item.Name]) {
                     throw "Move '$($file.FullName)' out of the release folder before rebuilding."
@@ -683,6 +713,9 @@ try {
     [IO.File]::AppendAllText($notices, "`r`n`r`nNVIDIA Image Scaling (NIS)`r`n`r`n$nis")
     if ($shaderFiles.Contains("nvidia-od/$shadowName")) {
         New-Item -ItemType Directory -Path (Join-Path $payload 'shader-replace\nvidia-od') | Out-Null
+    }
+    if (@($wave16Names | Where-Object { $shaderFiles.Contains("wave16/$_") }).Count -gt 0) {
+        New-Item -ItemType Directory -Path (Join-Path $payload 'shader-replace\wave16') | Out-Null
     }
     foreach ($name in $shaderFiles.Keys) {
         Copy-Item -LiteralPath $shaderFiles[$name].FullName -Destination (Join-Path $payload "shader-replace/$name")
@@ -740,6 +773,9 @@ try {
         }
         if ($shaderFiles.Contains("nvidia-od/$shadowName")) {
             $deletes += 'RMDir "$INSTDIR\shader-replace\nvidia-od"'
+        }
+        if (@($wave16Names | Where-Object { $shaderFiles.Contains("wave16/$_") }).Count -gt 0) {
+            $deletes += 'RMDir "$INSTDIR\shader-replace\wave16"'
         }
         Set-Content -LiteralPath $uninstallFiles -Value $deletes -Encoding ascii
         Invoke-Build $repo @{} {

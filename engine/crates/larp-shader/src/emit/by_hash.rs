@@ -752,7 +752,7 @@ pub(super) fn lowering(c: &Container) -> Lowering {
     lowering_of(hash(c))
 }
 
-fn lowering_of(h: u64) -> Lowering {
+pub(super) fn lowering_of(h: u64) -> Lowering {
     Lowering {
         alike: ALIKE.contains(&h),
         halves: HALF_WAVE_LDS.contains(&h),
@@ -896,6 +896,51 @@ fn stripped_gone_of(h: u64) -> bool {
 pub(super) fn hash(c: &Container) -> u64 {
     let h = blake3::hash(c.raw);
     u64::from_be_bytes(h.as_bytes()[..8].try_into().expect("8 bytes"))
+}
+
+pub(super) fn current_rule() -> Option<Rule> {
+    rule_of(current_hash())
+}
+
+pub(super) fn is_wave_wide_rule(rule: Option<Rule>) -> bool {
+    matches!(
+        rule,
+        Some(
+            Rule::WaveWide
+                | Rule::WaveWideMade
+                | Rule::ConsoleBranches
+                | Rule::LanePairs
+                | Rule::LocalWaves
+        )
+    )
+}
+
+/// Hard-pinned compute hashes that must never be wave-unpinned or modified in `NARROW` on Xe2
+/// (`CS_BatchCull*` + `a732`/`ba8d`, `Gather_Classified_3`, `CS_ShadowRenderTiledCascadesAlphaCB`).
+pub(super) fn is_intel_unpin_excluded(h: u64) -> bool {
+    matches!(
+        h,
+        0x17af_15c4_015c_b4b6
+            | 0x904e_1f56_f174_6c7a
+            | 0xe7ba_950e_6f1e_07a1
+            | 0xec34_a3f2_e09a_ed11
+            | 0xfdd5_6d97_a806_bcca
+            | 0xa732_84b6_0aa3_03ed
+            | 0xba8d_7e91_86d1_3c60
+            | 0x915e_d81e_a580_a276
+            | 0x922e_1d0e_e1e1_9a85
+    )
+}
+
+/// Whether `container` is eligible for general Intel Arc `NARROW` (`form = 3`) compute codegen.
+pub fn intel_narrow_compute_eligible(container: &[u8]) -> bool {
+    let Ok(c) = Container::parse(container) else {
+        return false;
+    };
+    let h = hash(&c);
+    !is_intel_unpin_excluded(h)
+        && rule_of(h).is_none()
+        && !lowering_of(h).finite_products
 }
 
 /// The rule for the program in `c`, if it has one.

@@ -181,3 +181,10 @@ You are continuing a port of the VODKA game-compatibility layer (Rust, Hustler e
 - Not taken: Wave 3A/3B (shader translator, decompiler, `PACK=8`: forces the pack rebuild), Wave 2 overlap modes and layout carry.
 - Source benchmark on a B580 (discrete): Wave 4 gave 28.6 to 30.5 fps; readback volume 28.3 to about 10 GiB. Unknown on the 130V.
 - If something is wrong: set `LARP_PC_ROWS_LOOKED=0` first (launchers here cannot set env vars; use the command line), then `LARP_FILE_DESCRIPTOR_REUSE=0`. Compare against `main`.
+
+## 2027-01-01: branch `b580-full` (B580 v0.9.4-arc-b580.3 stack on top of Wave 1 + Wave 4) - not compiled, not measured
+- Built from `wave4`. Every file that differs between the G3 tree and the B580 .3 tree was copied or 3-way merged (`git merge-file`). Where a conflict was in code this fork never changed (recorder, structures, larp-shader `emit/mod.rs`, hustler-pack `lib.rs`), the B580 file was taken as is.
+- New: Wave 2 (overlap modes `LARP_DISPATCH_OVERLAP=off|skinning|safe|all`, layout carry `LARP_OPT_CARRY_LAYOUTS`), Wave 3A (larp-shader passes), Wave 3B (`enginehook-decompiler`, `enginehook-shader-tuning`: GPL-3.0-or-later, see their NOTICE.md), `PACK="8"` (a one-time render.pack rebuild on the PC, 11-15 minutes), Intel wave16 sidecars in the updater/launcher.
+- `SHADER_PACK_SHA256` in `pcsetup.rs` is now the B580 value (`36a83517...`). `shaders/replace` is identical to the B580 tree, but the hash covers the compiled set: if the build step "disagrees" it prints the real value, copy that.
+- Launcher: `extra-env.txt` next to the launcher, one `NAME=VALUE` per line (`#` comments). Applied last, so it wins over the launcher's own values. No UI field yet (the launcher's controls are typed, a text field would touch about 8 files with contract tests).
+- Main/wave4 stay the stable line. If `b580-full` misbehaves, test with `LARP_DISPATCH_OVERLAP=off` in `extra-env.txt` first.

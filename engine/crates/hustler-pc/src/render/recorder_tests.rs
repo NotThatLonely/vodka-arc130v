@@ -138,6 +138,8 @@ fn table_uploads_stay_inside_one_piece() {
     assert_eq!(upload_count(Some(0), 0, None), Some(UNSAID));
     assert_eq!(upload_count(Some(1), 0, Some(max - 1)), Some(max));
     assert_eq!(upload_count(Some(1), 0, Some(max)), None);
+    assert_eq!(upload_count(Some(max as u16), 0, Some(0)), Some(max));
+    assert_eq!(upload_count(Some(max as u16 + 1), 0, Some(0)), None);
     assert_eq!(upload_count(Some(0), 0, Some(u32::MAX)), None);
     assert_eq!(upload_count(Some(u16::MAX), 0, None), None);
 }
@@ -590,6 +592,22 @@ fn table_words_reuse_only_their_own_fresh_buffer() {
         assert_eq!(reused(), before + 1);
     }
     assert_eq!(crate::render::objects::tests::call!(object, 0x10), 0);
+    d.quiet();
+}
+
+#[test]
+fn numbered_draw_constants_only_allocate_the_aligned_view() {
+    let Some(mut d) = Desk::new("numbered-constants", &[], &[]) else { return };
+    let record = d.m.of(constant_record(HIGH + 16, 64)) as u64;
+    let cell = Cell { record, known: false, ..EMPTY };
+    let plan = Plan { slot_entries: vec![(TABLE_A, 0)], system: None, stages: Vec::new(), dwords: 0 };
+    d.rec.tables[0][0] = Table { run: NONE, cells: vec![cell], ..Table::default() };
+    // SAFETY: the desk owns the record and its bytes throughout both calls.
+    unsafe {
+        let at = d.rec.words(0, 0, TABLE_A, false, &plan, &[], &[], super::super::dxil_scan::HeapRawUav::None).unwrap();
+        assert_eq!(d.rec.words(0, 0, TABLE_A, false, &plan, &[], &[], super::super::dxil_scan::HeapRawUav::None), Some(at));
+    }
+    assert_eq!(d.rec.ring.1, 1);
     d.quiet();
 }
 
@@ -1571,6 +1589,75 @@ fn what_is_given_back_waits_for_lists_that_are_older() {
     d.quiet();
 }
 
+#[test]
+fn recorded_runs_keep_the_file_view_they_bound() {
+    use super::super::dxil_scan::HeapRawUav;
+    use super::super::files_tiles::{self as tiles, tests as painted};
+    use super::super::plan::TableView;
+    let Some(mut d) = Desk::new("file-runs", &[], &[]) else { return };
+    let files = d.r.views.files.clone();
+    let shape = painted::described(3, 256, 256, 1, 1, 28);
+    let (mut texels, _) = painted::painted(&tiles::layout(&shape).unwrap(), 3);
+    let address = texels.as_ptr() as u64;
+    let layout = d.layout(2, &[], &[], &[]);
+    let roots = Roots { tables: [(layout, TABLE_A), (0, 0), (0, 0), (0, 0)], ..Roots::default() };
+    let plan = Plan { slot_entries: vec![(TABLE_A, 0)], system: None, stages: Vec::new(), dwords: 0 };
+    let run = |count| Run {
+        param: 0, count,
+        views: (0..count).map(|entry| (entry, TableView { slot: TABLE_A, entry, shift_index: 0xff, shape: 2 })).collect(),
+    };
+    let (one, two) = (run(1), run(2));
+    d.rec.tables[0][0] = Table { layout, run: 60, ..Table::default() };
+    let cell = Cell { record: d.record(60) as u64, known: false, ..EMPTY };
+    d.rec.tables[1][0] = Table { run: NONE, cells: vec![cell], ..Table::default() };
+    // SAFETY: the desk owns both ready entries and the layout. The table and its stamp stay the same.
+    let bound = |rec: &mut Recorder| unsafe {
+        let slots = [&one, &two].map(|r| rec.run(0, &roots, r, &[]).0);
+        for n in [0, 1] {
+            let at = rec.words(n, 0, TABLE_A, false, &plan, &[], &[], HeapRawUav::None).unwrap();
+            let word = d.gpu.read_buffer(&d.r.views.tables.resource, at, 4);
+            assert_eq!(u32::from_le_bytes(word.try_into().unwrap()), slots[0]);
+        }
+        slots
+    };
+    assert_eq!(bound(&mut d.rec), [60, 60]);
+    let mut desc = [0; 16];
+    (desc[0], desc[1], desc[2], desc[5], desc[10], desc[11]) = (28, 4, 0x1688, 1, address as u32, (address >> 32) as u32);
+    d.r.views.describe(60, &Says::Placed { unordered: false, resource: shape, desc });
+    files.settle();
+    let first = bound(&mut d.rec);
+    assert_eq!(bound(&mut d.rec), first, "an unchanged view can reuse its copy");
+
+    // The file worker publishes a second texture. Neither the record nor the table changed.
+    texels.fill(0x7f);
+    files.memory_written(address);
+    files.settle();
+    let second = bound(&mut d.rec);
+    assert_ne!(first[0], second[0], "single view");
+    assert_ne!(first[1], second[1], "cached run");
+    assert_eq!(d.rec.tally.ready_copied, 2, "one set of numbered words per upload");
+
+    // One list holds back retirement. Starting lists in later engine frames must not
+    // keep allocating copies while the descriptor ring is still in the same frame.
+    let older = d.r.lists.open(false).unwrap();
+    (0..8).for_each(|_| d.r.frame());
+    let mut snapshot = || {
+        // SAFETY: the desk owns the context and records on this thread.
+        assert!(unsafe { d.rec.begin() });
+        let slot = d.rec.recorded_slot(60);
+        d.rec.end();
+        slot
+    };
+    let held = snapshot();
+    assert_ne!(held, second[0]);
+    d.r.frame();
+    assert_eq!(snapshot(), held);
+    d.r.lists.waste(older);
+    d.r.frame();
+    assert_ne!(snapshot(), held);
+    d.quiet();
+}
+
 /// The engine copies into a texture that came with a file: what it does not copy into stays. One it only copies out of stays the file's.
 #[test]
 fn a_texture_of_the_files_keeps_what_is_not_copied_over() {
@@ -1641,7 +1728,7 @@ fn the_titles_processor_finds_what_the_card_wrote() {
         unsafe { d.rec.rows_in_place() };
         d.rec.end();
     };
-    // Cleared.
+    // Cleared while nobody asked for its address: skipped completely.
     let tracker = d.m.take(0x200);
     put(tracker + 0x84, [0f32, 1.0, 0.0, 1.0]);
     let trackers = d.m.of([tracker]);
@@ -1653,6 +1740,13 @@ fn the_titles_processor_finds_what_the_card_wrote() {
     unsafe { d.rec.clear(1, false, false) };
     d.rec.end();
     assert_eq!(copied(&d), 0, "it goes there at the frame's end");
+    frame(&mut d);
+    assert_eq!(copied(&d), 0, "nobody asked for its address yet");
+    // Now the processor asks for its address: copied at the next frame's end.
+    crate::engine::looked_at::note_for_test(place);
+    // SAFETY: as above.
+    unsafe { d.rec.clear(1, false, false) };
+    d.rec.end();
     frame(&mut d);
     assert_eq!((rows(place, 256), copied(&d)), (vec![0xff00_ff00; 64], 1), "{}", d.r.line());
     // Copied into.
@@ -1705,6 +1799,174 @@ fn the_titles_processor_finds_what_the_card_wrote() {
     drop(d);
     // SAFETY: our own allocation, which nothing uses any more.
     unsafe { VirtualFree(own as *mut _, 0, MEM_RELEASE) }.expect("freed");
+}
+
+#[test]
+fn go_on_and_end_handle_empty_and_off_home_lists_cleanly() {
+    let Some(mut d) = Desk::new("go-on-end", &[], &[]) else { return };
+    let shape = [3, 0, 0, 0, 8, 0, 8, 1 | 1 << 16, 28, 1, 0, 0, TARGET | UNORDERED, 0u32];
+    let target_api = api::plain(shape, 0);
+    let tex = d.r.textures.of(target_api, &shape).expect("texture");
+
+    // 1. Untouched Home list with skipped dispatch wastes cleanly without submitting.
+    // SAFETY: test context belongs to this thread.
+    unsafe {
+        assert!(d.rec.begin());
+        d.rec.dispatch([1, 1, 1], None);
+        d.rec.end();
+    }
+    assert_eq!((d.count(|c| &c.lists), d.count(|c| &c.wasted)), (0, 1));
+    assert!(!d.rec.tracker.any_away_from_home());
+
+    // 2. Skipped draw/dispatch that moved a texture off-Home still emits its -> Home transition in end().
+    // SAFETY: test context belongs to this thread.
+    unsafe {
+        assert!(d.rec.begin());
+        d.rec.tracker.state(&tex, Range::whole(&tex), true, true);
+        d.rec.tracker.emit(commands(&d.rec.open));
+        assert!(d.rec.tracker.any_away_from_home());
+        d.rec.tracker.state(&tex, Range::whole(&tex), false, false);
+        d.rec.worked = false;
+        d.rec.end();
+    }
+    assert_eq!((d.count(|c| &c.lists), d.count(|c| &c.wasted)), (1, 1));
+    assert!(!d.rec.tracker.any_away_from_home());
+
+    // 3. go_on() wastes an empty list when neither worked nor pending, and flushes/resets when worked or pending.
+    // SAFETY: test context belongs to this thread.
+    unsafe {
+        assert!(d.rec.begin());
+        d.rec.tracker.emit(commands(&d.rec.open));
+        assert!(!d.rec.worked && !d.rec.tracker.has_pending_work());
+        assert!(d.rec.go_on());
+        assert_eq!((d.count(|c| &c.lists), d.count(|c| &c.wasted)), (1, 2));
+
+        d.rec.tracker.state(&tex, Range::whole(&tex), true, true);
+        assert!(d.rec.tracker.has_pending_work());
+        assert!(d.rec.go_on());
+        assert_eq!((d.count(|c| &c.lists), d.count(|c| &c.wasted)), (2, 2));
+        assert!(!d.rec.worked && !d.rec.tracker.has_pending_work());
+        assert!(d.rec.tracker.any_away_from_home());
+        d.rec.end();
+    }
+    assert_eq!(d.count(|c| &c.lists), 3);
+    assert!(!d.rec.tracker.any_away_from_home());
+    d.rec.segment();
+    d.quiet();
+}
+
+#[test]
+fn safe_overlap_tracks_disjoint_uavs_hazards_and_bailouts() {
+    let source = "
+        RWBuffer<uint4> dst : register(u0, space2);
+        Buffer<uint4> src : register(t0, space2);
+        [numthreads(1, 1, 1)] void main() {
+            dst[0] = src[0];
+        }";
+    let Some(code) = compiled("cs_6_6", source) else { return };
+    let data = Data {
+        srvs: vec![[0, u32::from(TABLE_A), 0, 10]],
+        uavs: vec![[0, u32::from(TABLE_A), 1, 10]],
+        ..Data::of(COMPUTE)
+    };
+    let object = Object { programs: vec![(5, 0xc0de)], parts: vec![] };
+    let Some(mut d) = Desk::new("safe-overlap", &[(0xc0de, 3, 0, data.written(), code)], &[object]) else { return };
+    let buf_view = |address: u64, unordered: bool| BufferView {
+        unordered,
+        form: Form::Typed { format: 3, texel: 16 },
+        address,
+        count: 4,
+        shift: 0,
+        stride: 0,
+    };
+    assert!(d.r.views.buffer(1, &buf_view(HIGH + 0x100, false)));
+    assert!(d.r.views.buffer(2, &buf_view(HIGH + 0x200, true)));
+    assert!(d.r.views.buffer(3, &buf_view(HIGH + 0x300, true)));
+    assert!(d.r.views.buffer(4, &buf_view(HIGH + 0x200, false)));
+
+    d.write(HIGH + 0x100, &[42, 0, 0, 0]);
+    d.write(HIGH + 0x300, &[0, 0, 0, 0]);
+    let layout = d.layout(2, &[(3, 0)], &[(4, 1)], &[]);
+    let program = d.m.take(0x130);
+    put(program + 0xe8, layout);
+    put(program + 0x108, [TABLE_A, 0xff, 0xff, 0xff]);
+    put(program + 0x120, 1usize);
+    d.set(at::PROGRAM, program);
+
+    // SAFETY: test context and records remain live for the duration of the test.
+    unsafe {
+        assert!(d.rec.begin());
+        d.rec.tracker.emit(commands(&d.rec.open));
+        d.rec.overlap.clear();
+
+        let made = d.rec.program_of(1).and_then(|p| d.r.programs.ready(p, false)).expect("pipeline");
+
+        // Dispatch 1: reads buf1, writes buf2 -> disjoint, overlaps (via lock-free tables.resource).
+        d.bind(0, 3, d.record(1));
+        d.bind(1, 4, d.record(2));
+        d.rec.note_tables(1, engine::table_bits(0));
+        assert!(d.rec.arguments(Pipe::Compute, made, 0));
+        assert!(d.rec.can_overlap_plan(Pipe::Compute, &made.plan));
+        without_list_clone(|| d.rec.overlapping([1, 1, 1]));
+
+        // Dispatch 2: reads buf1, writes buf3 -> disjoint from buf2 (RAR on buf1 is safe), overlaps!
+        d.bind(1, 4, d.record(3));
+        d.rec.note_tables(1, engine::table_bits(0));
+        assert!(d.rec.arguments(Pipe::Compute, made, 0));
+        assert!(d.rec.can_overlap_plan(Pipe::Compute, &made.plan));
+        without_list_clone(|| d.rec.overlapping([1, 1, 1]));
+
+        // Dispatch 3 (no barrier): reads buf2 (buf4 has same VA as buf2!) -> RAW hazard, blocked!
+        d.bind(0, 3, d.record(4));
+        d.bind(1, 4, d.record(3));
+        d.rec.note_tables(1, engine::table_bits(0));
+        assert!(d.rec.arguments(Pipe::Compute, made, 0));
+        assert!(!d.rec.can_overlap_plan(Pipe::Compute, &made.plan));
+
+        // Non-memory texture transition alone must NOT clear overlap hazard state.
+        let tex_shape = [3, 0, 0, 0, 8, 0, 8, 1 | 1 << 16, 28, 1, 0, 0, TARGET | UNORDERED, 0u32];
+        let tex_api = api::plain(tex_shape, 0);
+        let tex = d.r.textures.of(tex_api, &tex_shape).expect("texture");
+        d.rec.tracker.state(&tex, Range::whole(&tex), true, true);
+        assert!(!d.rec.tracker.has_pending_memory());
+        assert!(d.rec.overlap.emit(&mut d.rec.tracker, commands(&d.rec.open)));
+        assert!(!d.rec.overlap.uavs.is_empty());
+
+        // Global barrier clears overlap state so subsequent dispatches can overlap again.
+        d.rec.tracker.memory();
+        assert!(d.rec.overlap.emit(&mut d.rec.tracker, commands(&d.rec.open)));
+        assert!(d.rec.can_overlap_plan(Pipe::Compute, &made.plan));
+
+        // WAR hazard check: Dispatch 4 wrote buf3 while reading buf2; Dispatch 5 writing buf2 is blocked!
+        d.bind(0, 3, d.record(1));
+        d.bind(1, 4, d.record(2));
+        d.rec.note_tables(1, engine::table_bits(0));
+        assert!(d.rec.arguments(Pipe::Compute, made, 0));
+        assert!(!d.rec.can_overlap_plan(Pipe::Compute, &made.plan));
+
+        // Bail-out sentinel poisons overlap until next barrier.
+        d.rec.tracker.memory();
+        assert!(d.rec.overlap.emit(&mut d.rec.tracker, commands(&d.rec.open)));
+        let mut heap_raw_plan = (*made.plan).clone();
+        heap_raw_plan.stages[0].heap_raw_uav = super::super::dxil_scan::HeapRawUav::RawOnly;
+        assert!(!d.rec.can_overlap_plan(Pipe::Compute, &heap_raw_plan));
+        assert!(d.rec.overlap.poisoned());
+        assert!(!d.rec.can_overlap_plan(Pipe::Compute, &made.plan));
+
+        // Also verify MAX_TABLE_SCAN = 32 bailout.
+        d.rec.tracker.memory();
+        assert!(d.rec.overlap.emit(&mut d.rec.tracker, commands(&d.rec.open)));
+        let mut big_plan = (*made.plan).clone();
+        big_plan.stages[0].srvs[0].views = (0..33).map(|p| (p, super::super::plan::TableView { shift_index: 0xff, slot: TABLE_A, entry: 0, shape: 10 })).collect();
+        assert!(!d.rec.can_overlap_plan(Pipe::Compute, &big_plan));
+        assert!(d.rec.overlap.poisoned());
+
+        d.rec.worked = true;
+        d.rec.end();
+    }
+    assert_eq!(d.memory(HIGH + 0x300, 1), [42]);
+    d.rec.segment();
+    d.quiet();
 }
 
 #[path = "device_tests.rs"]

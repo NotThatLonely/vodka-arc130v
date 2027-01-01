@@ -16,6 +16,7 @@ use larp_game::sgd5;
 use larp_shader::emit::{self, HostShader};
 use larp_shader::{Container, FourCC, HwStage, native_programs};
 
+mod enginehook;
 mod face;
 mod reads;
 mod replaced;
@@ -124,47 +125,150 @@ pub fn make(game: &Path, out: &Path, hand: Option<&Path>, known: &str, far: &(dy
     let pairs = pairs(&console, &made, &fail);
     println!("{} joined programs", pairs.len());
     made.extend(pairs);
-    for (hash, container) in IN_16.iter().filter_map(|&h| Some((h, console.get(&h)?))) {
-        let usual = made.get(&(hash, COMPUTE, USUAL)).map(|p| &p.face);
-        // (It runs with the binding data of the usual one.)
-        match sized(|| emit::with_waves_of_16(|| emit::translate(container))).and_then(|s| Ok((face::of(&s)?, s.dxil))) {
-            Ok((face, code)) if Some(&face) == usual => {
-                made.insert((hash, COMPUTE, NARROW), Packed { face: Vec::new(), code });
-            }
-            Ok((face, code)) => {
-                made.insert((hash, COMPUTE, NARROW), Packed { face, code });
-            }
-            Err(e) => fail(hash, "in 16 lanes", e),
-        }
-    }
-    for (hash, container) in UNPAIRED_NARROW.iter().filter_map(|&h| Some((h, console.get(&h)?))) {
-        let usual = made.get(&(hash, COMPUTE, USUAL)).map(|p| &p.face);
-        match sized(|| emit::without_paired_shadows(|| emit::translate(container))).and_then(|s| Ok((face::of(&s)?, s.dxil))) {
-            Ok((face, code)) => {
-                let face = if Some(&face) == usual { Vec::new() } else { face };
-                made.insert((hash, COMPUTE, NARROW), Packed { face, code });
-            }
-            Err(e) => fail(hash, "unpaired narrow", e),
-        }
-    }
-    // Hand-written Wave16 RT/GI sidecars (`shader-replace/wave16/<hash>.compute.dxil`), sharing the USUAL entry's bindings.
+
+    // Collect hand-written Wave16 RT/GI sidecars (`shader-replace/wave16/<hash>.compute.dxil`).
+    let mut w16_sidecars: BTreeMap<u64, std::path::PathBuf> = BTreeMap::new();
     if let Some(w16_dir) = hand_dir.map(|d| d.join("wave16")).filter(|d| d.is_dir()) {
         for entry in std::fs::read_dir(&w16_dir).into_iter().flatten().flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             let Some(hash_hex) = name.strip_suffix(".compute.dxil") else { continue };
             let Ok(hash) = u64::from_str_radix(hash_hex, 16) else { continue };
-            if !made.contains_key(&(hash, COMPUTE, USUAL)) {
-                continue;
-            }
-            match std::fs::read(&path) {
-                Ok(code) => {
-                    made.insert((hash, COMPUTE, NARROW), Packed { face: Vec::new(), code });
-                }
-                Err(e) => fail(hash, "hand wave16", e.to_string()),
-            }
+            w16_sidecars.insert(hash, path);
         }
     }
+
+    // Pure-Rust `enginehook-decompiler` compute `NARROW` (`form = 3`) entries for B580-audited allowlist.
+    // Precedence (highest to lowest):
+    // 1) hand-written `shader-replace/wave16/*.compute.dxil` (`w16_sidecars`)
+    // 2) `UNPAIRED_NARROW` (`be6ce5d849d51127`)
+    // 3) `enginehook` (`ENGINEHOOK_INTEL`, skipping hand-written `hand` shaders)
+    // 4) `IN_16` / Wave 3A general `with_intel_narrow_compute` fallback
+    let enginehook_candidates: Vec<(u64, &Vec<u8>, bool)> = if enginehook::enabled() {
+        console
+            .iter()
+            .filter_map(|(&hash, container)| {
+                let exact = enginehook::lookup(hash)?;
+                (made.contains_key(&(hash, COMPUTE, USUAL))
+                    && !hand.contains_key(&(hash, COMPUTE))
+                    && !UNPAIRED_NARROW.contains(&hash)
+                    && !w16_sidecars.contains_key(&hash))
+                .then_some((hash, container, exact))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let enginehook_made: Mutex<Vec<(u64, Packed)>> = Mutex::default();
+    let enginehook_fallback = AtomicUsize::new(0);
+    in_parallel(enginehook_candidates.len(), |i| {
+        let (hash, container, exact) = enginehook_candidates[i];
+        match enginehook::made(container, exact) {
+            Ok(packed) => enginehook_made.lock().unwrap().push((hash, packed)),
+            Err(e) => {
+                enginehook_fallback.fetch_add(1, Relaxed);
+                println!("enginehook fallback {hash:016x}: {e}");
+            }
+        }
+    });
+    let enginehook_made = enginehook_made.into_inner().unwrap();
+    let enginehook_count = enginehook_made.len();
+    let enginehook_fallback = enginehook_fallback.into_inner();
+    let mut enginehook_built = std::collections::BTreeSet::new();
+    for (hash, packed) in enginehook_made {
+        enginehook_built.insert(hash);
+        made.insert((hash, COMPUTE, NARROW), packed);
+    }
+
+    // General Intel Arc `NARROW` (`form = 3`) compute variants for eligible translated CS:
+    // store ONLY when `with_intel_narrow_compute` changes the DXIL vs `USUAL` (`code != usual.code`),
+    // sharing `USUAL`'s binding face ONLY when bindings are identical (`face == usual.face`).
+    let narrow_candidates: Vec<(u64, &Vec<u8>)> = console
+        .iter()
+        .filter_map(|(&hash, container)| {
+            (made.contains_key(&(hash, COMPUTE, USUAL))
+                && !hand.contains_key(&(hash, COMPUTE))
+                && !IN_16.contains(&hash)
+                && !UNPAIRED_NARROW.contains(&hash)
+                && !w16_sidecars.contains_key(&hash)
+                && !enginehook_built.contains(&hash)
+                && emit::intel_narrow_compute_eligible(container))
+            .then_some((hash, container))
+        })
+        .collect();
+    let narrow_made: Mutex<Vec<(u64, Packed)>> = Mutex::default();
+    in_parallel(narrow_candidates.len(), |i| {
+        let (hash, container) = narrow_candidates[i];
+        let Some(usual) = made.get(&(hash, COMPUTE, USUAL)) else {
+            return;
+        };
+        if let Ok(s) = sized(|| emit::with_intel_narrow_compute(|| emit::translate(container)))
+            && let Ok(face) = face::of(&s)
+            && let Some(packed) = narrow_diff_packed(usual, face, s.dxil)
+        {
+            narrow_made.lock().unwrap().push((hash, packed));
+        }
+    });
+    let narrow_made = narrow_made.into_inner().unwrap();
+    let general_narrow_count = narrow_made.len();
+    for (hash, packed) in narrow_made {
+        made.insert((hash, COMPUTE, NARROW), packed);
+    }
+
+    let mut in16_count = 0usize;
+    for (hash, container) in IN_16
+        .iter()
+        .filter(|h| !enginehook_built.contains(h))
+        .filter_map(|&h| Some((h, console.get(&h)?)))
+    {
+        let usual = made.get(&(hash, COMPUTE, USUAL)).map(|p| &p.face);
+        // Keep `IN_16` at WaveSize(16) while enabling Intel `NARROW` compute passes.
+        match sized(|| emit::with_intel_narrow_compute(|| emit::with_waves_of_16(|| emit::translate(container))))
+            .and_then(|s| Ok((face::of(&s)?, s.dxil)))
+        {
+            Ok((face, code)) if Some(&face) == usual => {
+                made.insert((hash, COMPUTE, NARROW), Packed { face: Vec::new(), code });
+                in16_count += 1;
+            }
+            Ok((face, code)) => {
+                made.insert((hash, COMPUTE, NARROW), Packed { face, code });
+                in16_count += 1;
+            }
+            Err(e) => fail(hash, "in 16 lanes", e),
+        }
+    }
+    let mut unpaired_count = 0usize;
+    for (hash, container) in UNPAIRED_NARROW.iter().filter_map(|&h| Some((h, console.get(&h)?))) {
+        let usual = made.get(&(hash, COMPUTE, USUAL)).map(|p| &p.face);
+        match sized(|| emit::without_paired_shadows(|| emit::translate(container)))
+            .and_then(|s| Ok((face::of(&s)?, s.dxil)))
+        {
+            Ok((face, code)) => {
+                let face = if Some(&face) == usual { Vec::new() } else { face };
+                made.insert((hash, COMPUTE, NARROW), Packed { face, code });
+                unpaired_count += 1;
+            }
+            Err(e) => fail(hash, "unpaired narrow", e),
+        }
+    }
+    // Hand-written Wave16 RT/GI sidecars (`shader-replace/wave16/<hash>.compute.dxil`), highest precedence, sharing the USUAL entry's bindings.
+    let mut wave16_count = 0usize;
+    for (hash, path) in w16_sidecars {
+        if !made.contains_key(&(hash, COMPUTE, USUAL)) {
+            continue;
+        }
+        match std::fs::read(&path) {
+            Ok(code) => {
+                made.insert((hash, COMPUTE, NARROW), Packed { face: Vec::new(), code });
+                wave16_count += 1;
+            }
+            Err(e) => fail(hash, "hand wave16", e.to_string()),
+        }
+    }
+    println!(
+        "{} narrow compute programs ({general_narrow_count} general, {in16_count} in_16, {enginehook_count} enginehook [{enginehook_fallback} fallback], {unpaired_count} unpaired, {wave16_count} wave16)",
+        general_narrow_count + in16_count + enginehook_count + unpaired_count + wave16_count
+    );
     let failed = failed.into_inner().unwrap();
     failed.iter().for_each(|f| println!("not in the pack: {f}"));
     println!("{} failed", failed.len());
@@ -179,6 +283,16 @@ pub fn make(game: &Path, out: &Path, hand: Option<&Path>, known: &str, far: &(dy
 }
 
 const NAMES: [&str; 5] = ["quad", "vertex", "pixel", "compute", "mesh"];
+
+/// Builds a `NARROW` pack entry only when `code` differs from `usual.code`,
+/// sharing `USUAL`'s bindings (`Vec::new()`) only when `face == usual.face`.
+fn narrow_diff_packed(usual: &Packed, face: Vec<u8>, code: Vec<u8>) -> Option<Packed> {
+    if code == usual.code {
+        return None;
+    }
+    let face = if face == usual.face { Vec::new() } else { face };
+    Some(Packed { face, code })
+}
 
 fn translated(f: impl FnOnce() -> Result<HostShader, larp_shader::ShaderError>) -> Result<HostShader, String> {
     // (A translator's assert is one program less, not the end of the pack.)
@@ -346,4 +460,33 @@ fn write(path: &Path, programs: &BTreeMap<Key, Packed>) -> std::io::Result<()> {
     std::fs::rename(new, path)?;
     println!("{} programs, {} MB: {}", programs.len(), at >> 20, path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_diff_deduplicates_identical_dxil_and_shares_matching_bindings() {
+        let usual = Packed { face: vec![1, 2, 3], code: vec![10, 20, 30] };
+        // Identical DXIL must be deduplicated (not stored in NARROW).
+        assert!(narrow_diff_packed(&usual, vec![1, 2, 3], vec![10, 20, 30]).is_none());
+        // Different DXIL with matching bindings stores empty face to inherit USUAL's bindings.
+        let shared = narrow_diff_packed(&usual, vec![1, 2, 3], vec![10, 99, 30]).expect("diff code");
+        assert!(shared.face.is_empty());
+        assert_eq!(shared.code, vec![10, 99, 30]);
+        // Different DXIL with changed bindings preserves its own binding face.
+        let custom = narrow_diff_packed(&usual, vec![4, 5], vec![10, 99, 30]).expect("diff face");
+        assert_eq!(custom.face, vec![4, 5]);
+        assert_eq!(custom.code, vec![10, 99, 30]);
+    }
+
+    #[test]
+    fn intel_narrow_eligibility_rejects_invalid_and_covers_pinned_exclusions() {
+        assert!(!emit::intel_narrow_compute_eligible(b"not-a-dxbc"));
+        // Verify UNPAIRED_NARROW and IN_16 sets don't overlap each other.
+        for h in UNPAIRED_NARROW {
+            assert!(!IN_16.contains(&h));
+        }
+    }
 }
