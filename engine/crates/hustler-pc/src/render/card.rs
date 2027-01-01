@@ -211,13 +211,19 @@ fn worked_on(card: windows::Win32::Foundation::LUID) -> Option<Vec<u64>> {
     }
 }
 
-/// So much of what Windows gives us is left free, or the card's memory is short.
+/// Minimum and maximum of what Windows gives us that is left free before the card's memory is short.
 const SHORT: u64 = 768 << 20;
+const SHORT_MAX: u64 = 1280 << 20;
 static IS_SHORT: AtomicBool = AtomicBool::new(false);
+
+/// What must be left free of `room` before the card's memory is not short: an eighth of it, at least 768 MiB and at most 1280 MiB.
+pub(super) fn short_margin(room: u64) -> u64 {
+    (room / 8).clamp(SHORT, SHORT_MAX)
+}
 
 /// A frame ended: whether the card's memory is short is looked at anew.
 pub(super) fn look() {
-    IS_SHORT.store(memory_used().is_some_and(|[used, room]| used + SHORT > room), Relaxed);
+    IS_SHORT.store(memory_used().is_some_and(|[used, room]| used + short_margin(room) > room), Relaxed);
 }
 
 /// Whether the card's memory is short: what is only kept for the next one who might want it goes back at once then.

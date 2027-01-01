@@ -37,8 +37,6 @@ const MOVES: [(usize, u64); 2] = [(48, 8 << 20), (256, 48 << 20)];
 /// A heap that is not empty after so long is used again, and left alone for a while.
 const STUBBORN: Duration = Duration::from_secs(3);
 const REST: Duration = Duration::from_secs(20);
-/// The card is short of memory when Windows lets us have less than so much more.
-const SHORT: u64 = 768 << 20;
 /// Rows are laid out in buffers of so many bytes, of which there are so many while the card is busy with some.
 const CHUNK: u64 = 16 << 20;
 const CHUNKS: usize = 16;
@@ -208,6 +206,15 @@ impl Tex {
             *made = self.make().map_or(Stand::Failed, Stand::There);
         }
         if let Stand::There(m) = &*made { Some(m.clone()) } else { None }
+    }
+
+    /// Bytes of its memory (`None` before the card has been asked, `Some(0)` if creation failed).
+    pub(super) fn placed_bytes(&self) -> Option<u64> {
+        match &*lock(&self.made) {
+            Stand::New => None,
+            Stand::There(m) => Some(m.place.bytes),
+            Stand::Failed => Some(0),
+        }
     }
 
     /// Bytes of its memory (0 while it has none).
@@ -392,6 +399,10 @@ pub(super) struct Card {
     moves: Mutex<VecDeque<Weak<Tex>>>,
     /// Windows lets us have little more than we have.
     short: AtomicBool,
+    /// A card of its own with more than 10 GiB: kept textures are bounded in steady state (`files::kept_limit`).
+    pub(super) discrete_large: bool,
+    /// A card that shares the PC's memory: bounded the same way, for what it keeps is the processor's memory too.
+    pub(super) uma: bool,
     room: Mutex<Room>,
     jobs: Mutex<VecDeque<Job>>,
     /// Set when there is something to do; set when the card has come so far.
@@ -419,7 +430,12 @@ impl Card {
             let queue: ID3D12CommandQueue = device.CreateCommandQueue(&desc).map_err(err("the files' queue"))?;
             let mut o = D3D12_FEATURE_DATA_D3D12_OPTIONS8::default();
             let asked = device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS8, (&raw mut o).cast(), size_of_val(&o) as u32);
-            let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)).and_then(|f| f.EnumAdapterByLuid(device.GetAdapterLuid())).ok();
+            let adapter: Option<IDXGIAdapter3> = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+                .and_then(|f| f.EnumAdapterByLuid(device.GetAdapterLuid()))
+                .ok();
+            let dedicated = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map_or(0, |d| d.DedicatedVideoMemory as u64);
+            let uma = super::card::is_uma(device);
+            let discrete_large = !uma && dedicated > (10 << 30);
             Ok(Arc::new(Card {
                 queue,
                 fence: device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(err("the files' fence"))?,
@@ -429,6 +445,8 @@ impl Card {
                 graves: Mutex::default(),
                 moves: Mutex::default(),
                 short: AtomicBool::new(false),
+                discrete_large,
+                uma,
                 room: Mutex::default(),
                 jobs: Mutex::default(),
                 woken: [Event::new()?, Event::new()?],
@@ -564,7 +582,7 @@ impl Card {
         // SAFETY: a plain query into our own structure.
         unsafe { self.adapter.as_ref()?.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.ok()?;
         let room = super::card::capped(info.Budget);
-        self.short.store(info.CurrentUsage + SHORT > room, Relaxed);
+        self.short.store(info.CurrentUsage + super::card::short_margin(room) > room, Relaxed);
         Some((room, info.CurrentUsage))
     }
 

@@ -16,7 +16,7 @@
 //! The few textures the title fills itself lie in memory of its own, at an address. Their handles are ours alone ([`Files::plain`]); every time the
 //! title says that it wrote one, what lies there becomes a new texture, which takes the place of the one before ([`Plain`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
@@ -39,6 +39,11 @@ pub(crate) use super::handles::is_handle;
 const FRAMES: u64 = 6;
 /// Of the card's memory, what textures nobody shows leave to everybody else.
 const RESERVE: u64 = 1 << 30;
+const RESERVE_MAX: u64 = 1792 << 20;
+/// Steady-state retention caps for unused textures on discrete >10 GiB GPUs.
+const KEPT_MIN_BYTES: u64 = 384 << 20;
+const KEPT_MAX_BYTES: u64 = 768 << 20;
+const KEPT_MAX_COUNT: usize = 8192;
 /// The same if Windows does not say how much there is: bytes of such textures.
 const UNTOLD: u64 = 1 << 30;
 /// Bytes of loaded textures that wait for a thread to lay them out. (Past it whoever brings one does it himself.)
@@ -68,6 +73,30 @@ fn late_files() -> Duration {
     *LATE.get_or_init(|| Duration::from_millis(std::env::var("LARP_PC_RENDER_LATE_FILES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0)))
 }
 
+/// Optional steady-state cap on unused textures in [`Store::kept`] (`LARP_PC_FILES_KEPT_MB`, `0` = unbounded legacy).
+fn files_kept_mb() -> Option<u64> {
+    static KEPT_MB: OnceLock<Option<u64>> = OnceLock::new();
+    *KEPT_MB.get_or_init(|| std::env::var("LARP_PC_FILES_KEPT_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()))
+}
+
+/// Steady-state `(max_bytes, max_count)` cap for [`Store::kept`]; `None` means unbounded (budget trim only).
+fn kept_limit(env_mb: Option<u64>, discrete_large: bool, budget: Option<u64>) -> Option<(u64, usize)> {
+    match env_mb {
+        Some(0) => None,
+        Some(mb) => Some((mb.saturating_mul(1 << 20), KEPT_MAX_COUNT)),
+        None if discrete_large => {
+            let bytes = budget.map_or(KEPT_MIN_BYTES, |b| (b / 24).clamp(KEPT_MIN_BYTES, KEPT_MAX_BYTES));
+            Some((bytes, KEPT_MAX_COUNT))
+        }
+        None => None,
+    }
+}
+
+/// Headroom left for other allocations when trimming [`Store::kept`].
+fn trim_reserve(budget: u64) -> u64 {
+    RESERVE.max((budget.saturating_mul(15) / 100).min(RESERVE_MAX))
+}
+
 /// A texture of the files as a view shows it.
 #[derive(Clone)]
 pub(crate) struct FileTexture {
@@ -80,6 +109,11 @@ pub(crate) struct FileTexture {
 impl FileTexture {
     pub(crate) fn resource(&self) -> &ID3D12Resource {
         &self.there.resource
+    }
+
+    /// Each placement owns one resource. Moving a texture replaces the placement.
+    pub(super) fn same_view(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.there, &other.there) && self.words == other.words
     }
 }
 
@@ -240,6 +274,8 @@ struct Store {
     /// Those nobody has, the one that was let go first in front.
     kept: BTreeMap<u64, Name>,
     kept_bytes: u64,
+    /// Unused entries whose texture was not yet placed on the card when [`Self::leave`] ran.
+    pending_bytes: HashSet<Name>,
     times: u64,
 }
 
@@ -249,6 +285,7 @@ impl Store {
         if s.users == 0 {
             self.kept.remove(&s.since);
             self.kept_bytes -= s.bytes;
+            self.pending_bytes.remove(&name);
         }
         s.users += 1;
         Some(s.tex.clone())
@@ -262,6 +299,7 @@ impl Store {
             }
             self.kept.remove(&s.since);
             self.kept_bytes -= s.bytes;
+            self.pending_bytes.remove(&name);
         }
         self.named.insert(name, Stored { tex: tex.clone(), key, users: 1, since: 0, bytes: 0 });
         true
@@ -273,24 +311,60 @@ impl Store {
         s.users -= 1;
         if s.users == 0 {
             self.times += 1;
-            (s.since, s.bytes) = (self.times, tex.bytes());
+            let bytes = match tex.placed_bytes() {
+                Some(b) => b,
+                None => {
+                    self.pending_bytes.insert(name);
+                    0
+                }
+            };
+            (s.since, s.bytes) = (self.times, bytes);
             self.kept.insert(s.since, name);
-            self.kept_bytes += s.bytes;
+            self.kept_bytes += bytes;
         }
     }
 
-    /// Lets go of those nobody has, but for so many bytes. How many went.
-    fn trim(&mut self, bytes: u64) -> u64 {
+    /// Updates kept sizes for entries that were released before the card finished placing them.
+    fn refresh_pending(&mut self) {
+        if self.pending_bytes.is_empty() {
+            return;
+        }
+        self.pending_bytes.retain(|name| {
+            let Some(s) = self.named.get_mut(name).filter(|s| s.users == 0) else {
+                return false;
+            };
+            let Some(bytes) = s.tex.placed_bytes() else {
+                return true;
+            };
+            self.kept_bytes = self.kept_bytes - s.bytes + bytes;
+            s.bytes = bytes;
+            false
+        });
+    }
+
+    /// Lets go of those nobody has until kept bytes and entry count fit within bounds, collecting evicted textures.
+    fn trim_to(&mut self, max_bytes: u64, max_count: usize, evicted: &mut Vec<Arc<Tex>>) -> u64 {
         let mut n = 0;
-        while self.kept_bytes > bytes
+        while (self.kept_bytes > max_bytes || self.kept.len() > max_count)
             && let Some((_, name)) = self.kept.pop_first()
         {
             if let Some(s) = self.named.remove(&name) {
+                if s.bytes == 0 {
+                    self.pending_bytes.remove(&name);
+                }
                 self.kept_bytes -= s.bytes;
+                evicted.push(s.tex);
                 n += 1;
             }
         }
         n
+    }
+
+    /// Lets go of those nobody has, but for so many bytes. How many went.
+    #[cfg(test)]
+    fn trim(&mut self, bytes: u64) -> u64 {
+        let mut evicted = Vec::new();
+        self.trim_to(bytes, usize::MAX, &mut evicted)
     }
 }
 
@@ -674,8 +748,21 @@ fn finer(words: Option<&[u32; 10]>, tex: &Tex) -> bool {
 
 impl Files {
     pub(crate) fn new(device: &ID3D12Device) -> Result<Arc<Files>, String> {
+        let card = Card::new(device)?;
+        let kept_mb = files_kept_mb();
+        if card.discrete_large || card.uma || kept_mb.is_some() {
+            let budget = card.budget().map(|(b, _)| b);
+            let cap = kept_limit(kept_mb, card.discrete_large || card.uma, budget);
+            tracing::info!(
+                discrete_large = card.discrete_large,
+                budget_mib = budget.map(|b| b >> 20),
+                cap_mib = cap.map(|(bytes, _)| bytes >> 20),
+                max_count = cap.map(|(_, count)| count),
+                "PC renderer: files texture retention policy (LARP_PC_FILES_KEPT_MB)"
+            );
+        }
         Ok(Arc::new(Files {
-            card: Card::new(device)?,
+            card,
             books: Mutex::new(Books { all: Vec::new(), free: VecDeque::new(), plain: BTreeMap::new(), store: Store::default(), leaving: Leaving::default() }),
             buffers: RwLock::default(),
             reading: AtomicUsize::new(0),
@@ -1228,17 +1315,28 @@ impl Files {
         }
     }
 
-    /// Textures nobody shows go when the card has no room for them.
+    /// Textures nobody shows go when the card has no room for them, or past the steady-state cap.
     fn trim(&self) {
         let budget = self.card.budget();
         let (_, spare) = self.card.memory();
+        let reserve = budget.map_or(RESERVE, |(b, _)| trim_reserve(b));
+        let cap = kept_limit(files_kept_mb(), self.card.discrete_large || self.card.uma, budget.map(|(b, _)| b));
+        let mut evicted = Vec::new();
         let mut books = self.books();
+        books.store.refresh_pending();
         let kept = books.store.kept_bytes;
-        let most = budget.map_or(UNTOLD, |(budget, used)| {
-            let others = used.saturating_sub(spare + kept);
-            budget.saturating_sub(RESERVE).saturating_sub(others)
+        let mut most = budget.map_or(UNTOLD, |(budget, used)| {
+            let others = if self.card.discrete_large { used.saturating_sub(kept) } else { used.saturating_sub(spare + kept) };
+            budget.saturating_sub(reserve).saturating_sub(others)
         });
-        let gone = books.store.trim(most);
+        let mut max_count = usize::MAX;
+        if let Some((cap_bytes, cap_count)) = cap {
+            most = most.min(cap_bytes);
+            max_count = cap_count;
+        }
+        let gone = books.store.trim_to(most, max_count, &mut evicted);
+        drop(books);
+        drop(evicted);
         self.counts.trimmed.fetch_add(gone, Relaxed);
     }
 
