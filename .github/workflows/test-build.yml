@@ -15,9 +15,17 @@ on:
         description: 'Commit, tag or branch the PC already runs (for the shader impact check). Empty: the commit before this one.'
         required: false
         default: ''
+      release_tag:
+        description: 'Optional. A tag (for example v0.9.4-arc130v.1): when set, the zip is also published as a GitHub pre-release with that tag.'
+        required: false
+        default: ''
+      release_notes:
+        description: 'Optional release text used with release_tag.'
+        required: false
+        default: ''
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: test-build-${{ github.ref }}
@@ -104,3 +112,16 @@ jobs:
           path: out/
           retention-days: 14
           if-no-files-found: error
+
+      - name: Publish a pre-release (only when a tag was given)
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          NOTES: ${{ inputs.release_notes }}
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'vodka-win64.zip'
+          if (-not (Test-Path $zip)) { throw 'the package was not kept' }
+          $notes = $env:NOTES
+          if (-not $notes) { $notes = "Build of commit $(git rev-parse --short=12 HEAD). Shaders changed against base: $env:SHADERS_CHANGED." }
+          gh release create $env:TAG -R $env:GITHUB_REPOSITORY $zip --target $env:GITHUB_SHA --prerelease --title $env:TAG --notes $notes

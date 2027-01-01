@@ -37,6 +37,20 @@ The measurements, the dead ends and the credits for each fix are in [docs/engine
 
 In the open world with the Series S profile at 1080p, ray tracing on, XeSS Performance, textures 2 levels down and crowds and traffic at 50%, v0.8.1 rendered about 18 to 20 fps. In a flyover of downtown at 1200p with v0.9.1 and objects drawn to 50% of the distance, it renders about 22 fps and shows about 80 at 4x. Input still feels like the rendered rate.
 
+### Arc 130V results (Xe2, Lunar Lake)
+
+Reported by the person who ported it, on one PC, played by hand (not a scripted benchmark, no capture-free reference run):
+
+| | |
+| --- | --- |
+| Device | Dell 14 Plus 2-in-1 (DB04250) |
+| Processor and graphics | Core Ultra 5 226V, Intel Arc 130V (Xe2, integrated) |
+| Memory | 15.6 GB usable, graphics memory limit raised to 74% |
+| Frame generation off | about 14.2 fps native |
+| XeSS frame generation 2x | about 27.4 fps shown, on average |
+
+Before the texture retention fix (release below), the same PC reached about 15 fps native and 24 shown at 2x, but graphics memory grew to about 10 GB within 20 minutes and then dropped to 1 fps or crashed. With the fix, play stayed stable with no drops, and fps rose over time instead of falling. Other Xe2 and Xe3 PCs, other settings and frame-generation factors above 2x are untested. The fix is a port of the texture retention work in Wave 1 of the Arc B580 performance stack; see [CONTINUE.md](CONTINUE.md) for what was and was not taken from it.
+
 ### Known limits
 
 - **Tested on this one PC only.** Other Arc and RTX cards, an RTX card inside a PC, AMD and Linux were not tested with this fork.
