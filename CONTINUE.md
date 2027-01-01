@@ -181,3 +181,6 @@ You are continuing a port of the VODKA game-compatibility layer (Rust, Hustler e
 - Not taken: Wave 3A/3B (shader translator, decompiler, `PACK=8`: forces the pack rebuild), Wave 2 overlap modes and layout carry.
 - Source benchmark on a B580 (discrete): Wave 4 gave 28.6 to 30.5 fps; readback volume 28.3 to about 10 GiB. Unknown on the 130V.
 - If something is wrong: set `LARP_PC_ROWS_LOOKED=0` first (launchers here cannot set env vars; use the command line), then `LARP_FILE_DESCRIPTOR_REUSE=0`. Compare against `main`.
+
+## 2027-01-01: branch `wave4-cap` (test only)
+- From a Wave 4 log (card memory 30 fps below ~5 GB, then 5.7 to 9.5 fps from ~6.4 GB, pinned at 6.7 to 6.85 GB for minutes with even ~100 ms frames) suspecting the cap/short line: default UMA cap 7900 -> 9216 MiB, and `short_margin` fixed at 768 MiB (no scaling). The launcher has no VRAM limit field on the user's PC, so the default had to change. If fps at 6.5 to 8 GB recovers, the limit was the cause; if not, revert.

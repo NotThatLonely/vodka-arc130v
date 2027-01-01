@@ -173,7 +173,7 @@ pub(super) fn shared_cap() -> u64 {
         match asked {
             Some(0) => u64::MAX,
             Some(mb) => mb.max(2048) << 20,
-            _ if uma_intel => 7900 << 20,
+            _ if uma_intel => 9216 << 20,
             _ => u64::MAX,
         }
     })
@@ -213,7 +213,7 @@ fn worked_on(card: windows::Win32::Foundation::LUID) -> Option<Vec<u64>> {
 
 /// Minimum and maximum of what Windows gives us that is left free before the card's memory is short.
 const SHORT: u64 = 768 << 20;
-const SHORT_MAX: u64 = 1280 << 20;
+const SHORT_MAX: u64 = 768 << 20;
 static IS_SHORT: AtomicBool = AtomicBool::new(false);
 
 /// What must be left free of `room` before the card's memory is not short: an eighth of it, at least 768 MiB and at most 1280 MiB.
