@@ -15,6 +15,7 @@ pub mod first_person;
 mod instance_list;
 pub(crate) mod jobs;
 mod latency;
+pub(crate) mod looked_at;
 pub(crate) mod order;
 pub mod rain;
 mod rain_range;
@@ -104,6 +105,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         requests::install(base)?;
         uploads::install(base)?;
         shared_shader::install(base)?;
+        looked_at::install(base)?;
     }
     // (Ends of the game players met, kept from happening.)
     record_guard::install(crate::title::BUILD, base);

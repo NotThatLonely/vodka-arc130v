@@ -14,6 +14,7 @@ use super::super::files;
 use super::super::layouts::{Layout, Range};
 use super::super::resources::{self, What};
 use super::super::textures::{Rows, Shape, Tex};
+use crate::engine::looked_at;
 use super::*;
 
 /// Memory the processor puts the bytes of its own copies into: pieces that go round.
@@ -217,6 +218,29 @@ pub(super) unsafe fn within(object: usize) -> u64 {
     unsafe { if get::<u16>(object + 0x10) & 0x2040 != 0 { u64::from(get::<u32>(object + 0x14)) } else { 0 } }
 }
 
+impl Renderer {
+    /// Whether rows are copied for the title's processor: all, or (`LARP_PC_ROWS_LOOKED=1`) those whose address it asked for.
+    fn wants_rows(&self, rows: Rows) -> bool {
+        looked_at::asked() != looked_at::Asked::Yes || self.looked_at(rows)
+    }
+
+    fn looked_at(&self, rows: Rows) -> bool {
+        looked_at::looked_at(rows.address, self.space.processors_address(rows.address), rows.bytes)
+    }
+
+    /// Names the textures whose rows nobody asked for, each once.
+    fn say_unread(&self, written: &[Arc<Tex>]) {
+        static SAID: std::sync::Mutex<std::collections::BTreeSet<(u32, bool)>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        for (t, p) in written.iter().filter_map(|t| Some((t, t.in_place.as_ref()?))) {
+            let looked = self.looked_at(p.rows);
+            if SAID.lock().unwrap_or_else(|e| e.into_inner()).insert((t.id, looked)) {
+                let who = if looked { "asked for by the processor" } else { "nobody asked for its address" };
+                tracing::info!("PC renderer: rows of {}x{} format {}, {} KiB: {who}", t.title.width, t.title.height, t.title.format, p.rows.bytes / 1024);
+            }
+        }
+    }
+}
+
 impl Recorder {
     /// Clears those of the context's targets `targets` has a bit for, and the depth and stencil, to the values the engine keeps with each
     /// texture.
@@ -383,7 +407,11 @@ impl Recorder {
         // (What the open list wrote counts too: this goes behind it.)
         let own = self.tracker.written();
         self.r.textures.wrote(own);
-        let written = self.r.textures.written();
+        let mut written = self.r.textures.written();
+        if looked_at::asked() != looked_at::Asked::No {
+            self.r.say_unread(&written);
+            written.retain(|t| t.in_place.as_ref().is_some_and(|p| !p.given_up() && self.r.wants_rows(p.rows)));
+        }
         // SAFETY: the caller's.
         if written.is_empty() || !unsafe { self.begin() } {
             return;
@@ -429,6 +457,9 @@ impl Recorder {
     pub(super) fn put_in_place(&self, list: &ID3D12GraphicsCommandList7, t: &Tex) {
         // (One given up since it was written: nobody reads it there.)
         let Some(p) = t.in_place.as_ref().filter(|p| !p.given_up()) else { return };
+        if !self.r.wants_rows(p.rows) {
+            return;
+        }
         if let Err(why) = self.rows_to(list, t, 0, p.rows, p.show(&self.r.space)) {
             self.r.why_of(why.split(':').next().unwrap_or(&why), || format!("{why}: {:?} at {:#x}", t.title, p.rows.address));
         }

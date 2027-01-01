@@ -136,9 +136,22 @@ static COMPILES: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn kept_with(memory: u64) -> usize {
     match memory >> 30 {
         0..20 => KEPT,
-        20..44 => 2 * KEPT,
+        20..28 => 2 * KEPT,
+        28..44 => 3 * KEPT,
         _ => 4 * KEPT,
     }
+}
+
+fn default_most_ahead(threads: usize, env: Option<&str>) -> usize {
+    let default = if threads > 1 { threads / 2 } else { usize::MAX };
+    let Some(raw) = env.map(str::trim).filter(|s| !s.is_empty()) else {
+        return default;
+    };
+    raw.parse::<usize>().ok().map(|n| n.min(threads)).unwrap_or(default)
+}
+
+fn ahead_below_normal(env: Option<&str>) -> bool {
+    env.is_some_and(|v| v.trim().eq_ignore_ascii_case("below"))
 }
 
 /// As many as stay on this one.
@@ -330,6 +343,8 @@ struct Shared {
     finished: OnceLock<Finished>,
     /// The most threads that make things ahead at a time: a draw that waits finds another.
     most_ahead: usize,
+    /// Opt-in (`LARP_PSO_AHEAD_PRIO=below`) to run ahead compiles at below-normal priority.
+    ahead_below: bool,
     formats: Formats,
     /// By [`key`].
     all: Mutex<HashMap<Vec<u8>, Arc<Made>>>,
@@ -385,7 +400,8 @@ impl Pipelines {
             pack,
             compiled,
             finished: OnceLock::new(),
-            most_ahead: if threads > 2 { threads - 2 } else { usize::MAX },
+            most_ahead: default_most_ahead(threads, std::env::var("LARP_PSO_AHEAD_THREADS").ok().as_deref()),
+            ahead_below: ahead_below_normal(std::env::var("LARP_PSO_AHEAD_PRIO").ok().as_deref()),
             formats: Formats::of(device),
             all: Mutex::default(),
             signatures: Mutex::default(),
@@ -708,9 +724,10 @@ impl Shared {
     fn make_all(&self) {
         let mut behind = false;
         while let Some((made, ahead)) = self.next() {
-            if behind != ahead {
-                behind = ahead;
-                // The game's own threads go before work nobody waits for.
+            let want_behind = ahead && self.ahead_below;
+            if behind != want_behind {
+                behind = want_behind;
+                // Keep ahead compiles at NORMAL by default to avoid priority inversion when a live draw hits a BEGUN PSO.
                 // SAFETY: this thread's own priority.
                 let _ = unsafe { SetThreadPriority(GetCurrentThread(), if behind { THREAD_PRIORITY_BELOW_NORMAL } else { THREAD_PRIORITY_NORMAL }) };
             }
@@ -1508,8 +1525,20 @@ pub(crate) mod tests {
     #[test]
     fn a_pc_with_more_memory_keeps_more_of_them() {
         // Windows says a little less than there is.
-        assert_eq!([8, 16, 32, 64].map(|gb: u64| kept_with((gb << 30) - (900 << 20))), [KEPT, KEPT, 2 * KEPT, 4 * KEPT]);
+        assert_eq!([8, 16, 24, 32, 64].map(|gb: u64| kept_with((gb << 30) - (900 << 20))), [KEPT, KEPT, 2 * KEPT, 3 * KEPT, 4 * KEPT]);
+        assert_eq!([kept_with((28 << 30) - 1), kept_with(28 << 30)], [2 * KEPT, 3 * KEPT]);
         assert!(kept_here() >= KEPT);
+        assert_eq!(default_most_ahead(8, None), 4);
+        assert_eq!(default_most_ahead(3, None), 1);
+        assert_eq!(default_most_ahead(1, None), usize::MAX);
+        assert_eq!(default_most_ahead(8, Some("2")), 2);
+        assert_eq!(default_most_ahead(8, Some("0")), 0);
+        assert_eq!(default_most_ahead(8, Some("99")), 8);
+        assert_eq!(default_most_ahead(8, Some("bad")), 4);
+        assert!(!ahead_below_normal(None));
+        assert!(!ahead_below_normal(Some("normal")));
+        assert!(ahead_below_normal(Some("below")));
+        assert!(ahead_below_normal(Some(" BELOW ")));
         // A thread that sleeps is not at work.
         let at_work = AtWork::now();
         std::thread::sleep(Duration::from_millis(30));

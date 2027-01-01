@@ -595,6 +595,14 @@ struct Cell {
 
 const EMPTY: Cell = Cell { record: 0, slot: NULL, short: 0, va: 0, known: true };
 
+/// A table upload depends on both the shader requirements and the file views that were current.
+struct UploadedWords {
+    key: WordsKey,
+    /// Numbered persistent entries and the slots they used. Draw-local views cannot change.
+    numbered: Vec<(u32, u32)>,
+    at: u64,
+}
+
 /// One of the engine's tables as it is bound now.
 #[derive(Default)]
 struct Table {
@@ -607,8 +615,7 @@ struct Table {
     cells: Vec<Cell>,
     /// A number no other content has (0: there is no table).
     stamp: u64,
-    /// The special entries, raw shift mode and location of each set of words.
-    words: Vec<(WordsKey, u64)>,
+    words: Vec<UploadedWords>,
 }
 
 impl Table {
@@ -844,8 +851,9 @@ pub(crate) struct Recorder {
     copies: CopiedRuns,
     /// How often textures went from under the views so far ([`Views::let_go_of`]): copies from before that may show one.
     went: u64,
-    /// The frame in which the piece and the block of the ring were taken.
+    /// Engine frame for table contents, counted frame for descriptor retirement.
     frame: u64,
+    ring_frame: u64,
     /// Constants copied for this list, by the title's address and size: their places in the tables' buffer.
     beside: Map<(u64, u32), (u64, u64)>,
     /// Queries that have begun in this list.
@@ -938,6 +946,7 @@ impl Recorder {
             copies: CopiedRuns::default(),
             went: 0,
             frame: 0,
+            ring_frame: 0,
             beside: Map::default(),
             asking: Vec::new(),
             length: 0,
@@ -1053,12 +1062,14 @@ impl Recorder {
             }
         }
         self.worked = false;
-        // What is left of a piece or a block goes with its frame: some frames on it is another recorder's. (Each of the engine's: a copy shows what a
-        // view was then.)
-        let frame = r.ends.all();
-        if self.frame != frame {
-            (self.frame, self.piece.1, self.ring.1) = (frame, PIECE, BLOCK);
+        // Runs can change every engine frame. The ring only advances when older lists are through.
+        let (frame, ring_frame) = (r.ends.all(), r.views.now());
+        if self.frame != frame || self.ring_frame != ring_frame {
+            (self.frame, self.piece.1) = (frame, PIECE);
             self.copies.clear();
+        }
+        if self.ring_frame != ring_frame {
+            (self.ring_frame, self.ring.1) = (ring_frame, BLOCK);
         }
         if std::mem::replace(&mut self.went, r.views.went()) != self.went {
             self.copies.clear();
@@ -2285,6 +2296,11 @@ impl Recorder {
         slot
     }
 
+    /// A file upload may replace the original slot before this list executes.
+    fn recorded_slot(&mut self, slot: u32) -> u32 {
+        self.shared().views.file_slot(slot, self.ring_frame, || self.ring_slots(1))
+    }
+
     /// Room in the tables' buffer: its place there and where to write.
     fn room(&mut self, bytes: u64, align: u64) -> (u64, *mut u32) {
         debug_assert!(bytes <= PIECE);
@@ -2336,28 +2352,44 @@ impl Recorder {
         if run != NONE && numbers.last().is_some_and(|&(_, e)| e >= TITLE - run) {
             return why(r, "a ready table entry exceeds the view heap");
         }
+        let key = WordsKey::new(packed, numbers, halves, raw_of_table, heap_raw);
+        let table = &self.tables[n][i];
+        let cached = table.words.iter().rposition(|w| w.key == key);
+        let source = |e: u32| if run == NONE { table.cells[e as usize].slot } else { r.views.of(run + e) };
+        // Wait once, before reading the binding we will use. A ready entry can
+        // change lenders during the wait. A new draw table waits as it is built.
+        let wait_on_build = n == 1 && run == NONE && cached.is_none();
         if n == 1 {
-            for &(_, e) in numbers {
-                // SAFETY: the caller's.
-                let slot = unsafe { self.slot_of(n, i, e) };
-                self.bring(slot);
+            if run != NONE {
+                for &(_, e) in numbers {
+                    self.bring(source(e));
+                }
+            } else if let Some(index) = cached {
+                for &(e, _) in &table.words[index].numbered {
+                    self.bring(source(e));
+                }
             }
         }
-        let special = if run != NONE {
-            heap_raw != HeapRawUav::None
-                || !raw_of_table.is_empty()
-                || !halves.is_empty()
-                || numbers.iter().any(|&(_, e)| run + e < TITLE && r.views.is_short(r.views.of(run + e)))
-        } else {
-            heap_raw != HeapRawUav::None || !raw_of_table.is_empty() || !halves.is_empty() || !numbers.is_empty()
-        };
-        if run != NONE && !special {
+        let current = |slot| r.views.current_file_slot(slot, self.ring_frame);
+        if let Some(index) = cached
+            && table.words[index].numbered.iter().all(|&(e, saved)| current(source(e)) == Some(saved))
+        {
+            return Some(table.words[index].at);
+        }
+        if run != NONE
+            && heap_raw == HeapRawUav::None
+            && raw_of_table.is_empty()
+            && halves.is_empty()
+            && numbers.iter().all(|&(_, e)| {
+                let slot = source(e);
+                !r.views.is_short(slot) && current(slot) == Some(slot)
+            })
+        {
             return Some(Views::table(run, packed));
         }
-        let key = WordsKey::new(packed, numbers, halves, raw_of_table, heap_raw);
-        if let Some(&(_, at)) = self.tables[n][i].words.iter().find(|w| w.0 == key) {
-            return Some(at);
-        }
+        // The old upload stays in the list. Reuse only its CPU bookkeeping.
+        let mut numbered = cached.map(|index| self.tables[n][i].words.swap_remove(index).numbered).unwrap_or_default();
+        numbered.clear();
         // SAFETY: the caller's.
         unsafe {
             let table = &self.tables[n][i];
@@ -2371,7 +2403,7 @@ impl Recorder {
             let mut short = [0; UNSAID as usize];
             let mut long = if count > UNSAID { std::mem::take(&mut self.word_scratch) } else { Vec::new() };
             let words = table_words(count, &mut short, &mut long);
-            if !special {
+            if heap_raw == HeapRawUav::None && raw_of_table.is_empty() && numbers.is_empty() && halves.is_empty() {
                 for (entry, to) in words.iter_mut().enumerate() {
                     let e = entry as u32;
                     let mut decoded = None;
@@ -2408,22 +2440,35 @@ impl Recorder {
                             _ => None,
                         }
                     };
-                    *to = if half {
+                    if number && c.slot < TITLE {
+                        if wait_on_build {
+                            self.bring(c.slot);
+                        }
+                        let copy = self.recorded_slot(c.slot);
+                        numbered.push((e, copy));
+                        if copy != c.slot || (!half && !want_raw && heap_raw == HeapRawUav::None && c.va.is_multiple_of(256)) {
+                            *to = r.views.slot_word(copy, packed);
+                            continue;
+                        }
+                    }
+                    if half {
                         let twin = self.ring_slots(1);
                         if c.record != 0 && r.views.twin(twin, c.record) {
-                            r.views.slot_word(twin, packed)
-                        } else {
-                            r.views.slot_word(self.slot_after_cell(n, i, e, c, decoded), packed)
+                            *to = r.views.slot_word(twin, packed);
+                            continue;
                         }
-                    } else if number {
-                        let copy = if c.va % 256 != 0 { self.beside(n, i, e) } else { None };
-                        if let Some((va, size)) = copy {
-                            let slot = self.ring_slots(1);
-                            r.views.copied(slot, va, size);
-                            slot
-                        } else {
-                            let slot = self.slot_after_cell(n, i, e, c, decoded);
+                    } else if number && !c.va.is_multiple_of(256) && let Some((va, size)) = self.beside(n, i, e) {
+                        let slot = self.ring_slots(1);
+                        r.views.copied(slot, va, size);
+                        *to = slot;
+                        continue;
+                    }
+                    *to = if number || half {
+                        let slot = self.slot_after_cell(n, i, e, c, decoded);
+                        if number && !half {
                             raw_uav_twin(self, slot).unwrap_or_else(|| r.views.slot_word(slot, packed))
+                        } else {
+                            r.views.slot_word(slot, packed)
                         }
                     } else if c.short != 0 {
                         c.short
@@ -2439,7 +2484,7 @@ impl Recorder {
             if count > UNSAID && long.capacity() <= TABLE_LIMIT as usize {
                 self.word_scratch = long;
             }
-            self.tables[n][i].words.push((key, at));
+            self.tables[n][i].words.push(UploadedWords { key, numbered, at });
             Some(at)
         }
     }
@@ -2576,7 +2621,7 @@ impl Recorder {
         Some(())
     }
 
-    /// The first of the slots with a run of views: the view's own where it is one, else copies in the ring. And the bits of
+    /// The first of the slots with a run of views: a stable slot where there is one, else copies in the ring. And the bits of
     /// [`Source::RawShifts`] that belong to the raw views among them: their descriptors begin on 16 bytes, the program adds the rest.
     unsafe fn run(&mut self, n: usize, roots: &Roots, run: &Run, halves: &[(u8, u32)]) -> (u32, u32) {
         let r = self.shared();
@@ -2588,8 +2633,9 @@ impl Recorder {
             {
                 return match roots.table_at(v.slot) {
                     Some(i) => {
-                        let mut slot = self.slot_of(n, i, v.entry);
-                        self.bring(slot);
+                        let source = self.slot_of(n, i, v.entry);
+                        self.bring(source);
+                        let mut slot = self.recorded_slot(source);
                         if r.views.raw_tables() && (v.shape & 0x7f) == 11 && r.views.is_typed_buffer(slot) {
                             let (twin, record) = (self.ring_slots(1), self.cell(n, i, v.entry).record);
                             if record != 0 && r.views.raw_twin_seen(twin, record) {
@@ -2616,10 +2662,14 @@ impl Recorder {
                 &mut many
             };
             let mut shifts = 0;
+            let mut may_stream = false;
             for (place, v) in &run.views {
                 let Some(i) = roots.table_at(v.slot) else { continue };
-                let mut slot = self.slot_of(n, i, v.entry);
-                self.bring(slot);
+                let source = self.slot_of(n, i, v.entry);
+                self.bring(source);
+                let mut slot = self.recorded_slot(source);
+                // Only textures can change on the file worker. Keep caching typed and raw buffer runs.
+                may_stream |= source < TITLE && !matches!(v.shape & 0x7f, 10 | 11);
                 if halves.binary_search(&(v.slot, v.entry)).is_ok() {
                     let (twin, record) = (self.ring_slots(1), self.cell(n, i, v.entry).record);
                     if record != 0 && r.views.twin(twin, record) {
@@ -2649,7 +2699,10 @@ impl Recorder {
                 self.copies.insert(from, first);
                 first
             };
-            self.runs.remember(run.param, key, (first, shifts));
+            // A texture can arrive without changing the table stamp. CopiedRuns still matches by resolved slots.
+            if !may_stream {
+                self.runs.remember(run.param, key, (first, shifts));
+            }
             (first, shifts)
         }
     }

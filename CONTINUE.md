@@ -172,3 +172,12 @@ You are continuing a port of the VODKA game-compatibility layer (Rust, Hustler e
 - Not ported: Wave 2 (layout carry, overlap modes, indirect args; speed/correctness, not memory), `LARP_PC_ROWS_LOOKED` readback skipping, pipeline priority changes, Wave 3 shader changes (force a pack rebuild).
 - No shader impact: nothing under `shaders/replace`, `PACK` or `larp-shader` changed, so the pinned `SHADER_PACK_SHA256` stays valid.
 - Next: CI compile (`gh workflow run test-build.yml --ref main`), then measure graphics memory over 30+ minutes.
+
+## 2027-01-01: B580 Wave 4 ported on branch `wave4` (not compiled, not measured)
+- Source: the B580 v0.9.4-arc-b580.3 tree, diff of Wave 4 only (Rust, no shader impact, `PACK` untouched).
+- `engine/looked_at.rs` (new) + `transfer.rs` + `space.rs` + `engine/mod.rs`: `LARP_PC_ROWS_LOOKED` skips the GPU-to-CPU row copies of textures the game never asked an address for. In the source it defaults to ON (`say` logs, `0` disables). Our change: if the hooks cannot be installed the engine logs a warning and copies all rows (the source would abort startup instead).
+- `pipelines.rs`: ahead PSO compiles stay at NORMAL priority (`LARP_PSO_AHEAD_PRIO=below` restores the old behaviour), `most_ahead` = threads/2 (`LARP_PSO_AHEAD_THREADS`), kept-PSO tier 28 GB+.
+- `views.rs` + `recorder.rs`: stable file views and lazy numbered view staging (`LARP_FILE_DESCRIPTOR_REUSE=0` turns off the descriptor reuse).
+- Not taken: Wave 3A/3B (shader translator, decompiler, `PACK=8`: forces the pack rebuild), Wave 2 overlap modes and layout carry.
+- Source benchmark on a B580 (discrete): Wave 4 gave 28.6 to 30.5 fps; readback volume 28.3 to about 10 GiB. Unknown on the 130V.
+- If something is wrong: set `LARP_PC_ROWS_LOOKED=0` first (launchers here cannot set env vars; use the command line), then `LARP_FILE_DESCRIPTOR_REUSE=0`. Compare against `main`.
