@@ -173,7 +173,7 @@ pub(super) fn shared_cap() -> u64 {
         match asked {
             Some(0) => u64::MAX,
             Some(mb) => mb.max(2048) << 20,
-            _ if uma_intel => 9216 << 20,
+            _ if uma_intel => 8448 << 20,
             _ => u64::MAX,
         }
     })
