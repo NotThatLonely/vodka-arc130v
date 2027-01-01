@@ -21,6 +21,8 @@ const LARGE: u64 = 61_442;
 const ORDERS: usize = 21;
 /// How much of what came back keeps its memory for those who come next: Windows takes its time to give some and to take it.
 const KEPT: usize = 256 << 20;
+/// The same in the low-RAM profile ([`crate::low_ram`]).
+const KEPT_LOW_RAM: usize = 16 << 20;
 /// How often in a row a list may be refused before the thread that asks waits for something to come back, and how long it does. (It asks again at
 /// once, and those who would give something back have to get their turn.)
 const PATIENCE: u32 = 16;
@@ -337,7 +339,7 @@ impl Pool {
             at,
             pages,
             free: Free::new(pages),
-            kept: Kept::new(pages, (KEPT / PAGE) as u32),
+            kept: Kept::new(pages, ((if crate::low_ram() { KEPT_LOW_RAM } else { KEPT }) / PAGE) as u32),
             blocks: BTreeMap::new(),
             shared: BTreeMap::new(),
             room: std::array::from_fn(|_| std::array::from_fn(|_| BTreeSet::new())),

@@ -149,8 +149,11 @@ pub(crate) fn kept_here() -> usize {
         all.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
         if GlobalMemoryStatusEx(&mut all) == 0 { 0 } else { all.ullTotalPhys }
     };
-    kept_with(memory)
+    // (Each state that stays holds a few hundred kilobytes in the driver's memory.)
+    if crate::low_ram() { kept_with(memory).min(LOW_RAM_KEPT) } else { kept_with(memory) }
 }
+/// As many states as stay in the low-RAM profile ([`crate::low_ram`]).
+const LOW_RAM_KEPT: usize = 1536;
 /// So many turns a state stays at least after a draw wanted it.
 pub(crate) const STAYS: u32 = 60;
 

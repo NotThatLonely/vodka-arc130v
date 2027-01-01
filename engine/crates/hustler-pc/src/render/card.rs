@@ -165,18 +165,23 @@ pub(super) fn memory_used() -> Option<[u64; 2]> {
 /// that waits for the budget to run short (`short`, kept memory going back at once, textures placed beside the card) then comes only when the PC pages.
 /// Counting less room makes the same lossless reclaim start earlier. It frees memory that is only kept; it refuses nothing, and what the game needs
 /// is still given.
-fn shared_cap() -> u64 {
+pub(super) fn shared_cap() -> u64 {
     static CAP: OnceLock<u64> = OnceLock::new();
     *CAP.get_or_init(|| {
         let asked = std::env::var("LARP_UMA_VRAM_CAP_MB").ok().and_then(|text| text.trim().parse::<u64>().ok());
         let uma_intel = get().is_some_and(|card| intel() && is_uma(&card.device));
         match asked {
             Some(0) => u64::MAX,
-            Some(mb) if uma_intel => mb << 20,
+            Some(mb) => mb.max(2048) << 20,
             _ if uma_intel => 7900 << 20,
             _ => u64::MAX,
         }
     })
+}
+
+/// What Windows gives the card, or the cap if that is less.
+pub(super) fn capped(room: u64) -> u64 {
+    room.min(shared_cap())
 }
 
 /// How long each of the card's engines has worked for this process so far, in tenths of a microsecond, as Windows counts it for any card.

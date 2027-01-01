@@ -171,12 +171,16 @@ impl Game {
     }
 
     /// Starts the title and waits for its end. Its exit code.
-    pub fn play(&self, console: Console, stream_budget: Option<u64>, arguments: &[String]) -> Result<i32, String> {
+    pub fn play(&self, console: Console, stream_budget: Option<u64>, card_budget: Option<u64>, arguments: &[String]) -> Result<i32, String> {
         let program = self.program()?;
         let mut command = self.command(&program, console);
         command.args(arguments);
         if let Some(mb) = stream_budget {
             command.env("LARP_STREAM_BUDGET_MB", mb.to_string());
+        }
+        // The most of the card's memory the engine lets itself have (`card::shared_cap` in the PC renderer).
+        if let Some(mb) = card_budget {
+            command.env("LARP_UMA_VRAM_CAP_MB", mb.to_string());
         }
         let job = Job::new()?;
         let mut child = command.spawn().map_err(at(&program))?;
