@@ -1,6 +1,6 @@
 # VODKA for Intel Arc 130V (Xe2) (unofficial fork)
 
-> **This is the Arc 130V port.** It was Arc G3 / Arc B390 (Xe3) and is being ported to Intel Arc 130V (Lunar Lake, Xe2). It starts from two community fixes for Intel Xe2 (white screen and ray-counter fixes; Arc B580 performance work), see [CONTINUE.md](CONTINUE.md). Measurements and "Arc B390" / "Arc G3" remarks below were made on the old Xe3 PC and are kept as history.
+> **This is the Arc 130V port.** It was Arc G3 / Arc B390 (Xe3) and is being ported to Intel Arc 130V (Lunar Lake, Xe2). It starts from two community fixes for Intel Xe2 (white screen and ray-counter fixes; Arc B580 performance work), see [CONTINUE.md](CONTINUE.md). Measurements and "Arc B390" / "Arc G3" remarks below were made on the old Xe3 PC and are kept as history. special thanks to https://git.gtahub.st/ZumoDePapaya/vodka-arcg3 & https://git.gtahub.st/Soematra/vodka-arcg3
 
 This is an unofficial fork of [VODKA by skuza](https://git.gtahub.st/skuza/vodka), based on **v0.9.2** and changed in December 2026, that makes it run on Intel Arc under Windows. Since v0.9.3-arc.1 it runs the game with the Hustler engine by CoinTosser, and since v0.9.4-arc.1 it also runs well on an NVIDIA RTX card. Upstream supports NVIDIA and AMD only. On the test PC below, upstream v0.7.7, where this fork started, lost the GPU seconds after the world appeared, every time.
 
