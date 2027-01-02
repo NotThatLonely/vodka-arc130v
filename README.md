@@ -6,6 +6,32 @@ This is an unofficial fork of [VODKA by skuza](https://git.gtahub.st/skuza/vodka
 
 **On 28 December 2026 VODKA's own repository on git.gtahub.st and its website vodka.build were no longer online.** Links to them on this page do not open, and neither does the launcher's report button. This fork is not made for AMD cards.
 
+**Todo**
+- Fix graphical bugs (blurry roads at extreme speeds, missing shadows)
+- At least 15 fps native on 6 star chase on 17 W (Currently 11-12)
+- Inspect updated codes of https://git.gtahub.st/ZumoDePapaya/vodka-arcg3 & https://git.gtahub.st/Soematra/vodka-arcg3
+- Lower vram usage and implement prev commits useful changes (as changed base)
+
+WE NEED TESTERS (Arc 130V/140V) dm @notthatlonely discord or NotThatLonely#9999 fluxer
+dm same if you want to help the project by donating ai tokens / acc as using 4x claude free acc w Sonnet 5.5
+
+### Arc 130V results (Xe2, Lunar Lake)
+
+Reported by the person who ported it, on one PC, played by hand (not a scripted benchmark, no capture-free reference run, beta build, https://github.com/NotThatLonely/vodka-arc130v/actions/runs/53284220087):
+
+| | |
+| --- | --- |
+| Device | Dell 14 Plus 2-in-1 (DB04250) |
+| Processor and graphics | Core Ultra 5 226V, Intel Arc 130V (Xe2, integrated) |
+| Memory | 16 GB (15.6 GB usable), graphics memory limited to 53% OR 8.3 GB to avoid crashes and run overlays |
+| Frame generation off | about 16.2 fps native |
+| XeSS frame generation 2x | about 30.1 fps shown, on average |
+| 1% lows | 13 fps native |
+| 0.1% lows | 11 fps native |
+| Cpu Power | 17-18 W (Disabled turbo with turbo gets about 19-20 native) |
+
+Before the texture retention fix (release below), the same PC reached about 15 fps native and 24 shown at 2x, but graphics memory grew to about 10 GB within 20 minutes and then dropped to 1 fps or crashed. With the fix, play stayed stable with no drops, and fps rose over time instead of falling. Other Xe2 and Xe3 PCs, other settings and frame-generation factors above 2x are untested. The fix is a port of the texture retention work in Wave 1 of the Arc B580 performance stack; see [CONTINUE.md](CONTINUE.md) for what was and was not taken from it.
+
 ### What is different from upstream
 
 - **Hustler engine:** 19% more fps than v0.9.2 without frame generation, 15% more shown at XeSS 4x and 11% at 6x. [How it was measured](engine/README.md#measured-against-the-engine-before-it).
@@ -36,23 +62,6 @@ The measurements, the dead ends and the credits for each fix are in [docs/engine
 | System | Windows 11 |
 
 In the open world with the Series S profile at 1080p, ray tracing on, XeSS Performance, textures 2 levels down and crowds and traffic at 50%, v0.8.1 rendered about 18 to 20 fps. In a flyover of downtown at 1200p with v0.9.1 and objects drawn to 50% of the distance, it renders about 22 fps and shows about 80 at 4x. Input still feels like the rendered rate.
-
-### Arc 130V results (Xe2, Lunar Lake)
-
-Reported by the person who ported it, on one PC, played by hand (not a scripted benchmark, no capture-free reference run, beta build, https://github.com/NotThatLonely/vodka-arc130v/actions/runs/53284220087):
-
-| | |
-| --- | --- |
-| Device | Dell 14 Plus 2-in-1 (DB04250) |
-| Processor and graphics | Core Ultra 5 226V, Intel Arc 130V (Xe2, integrated) |
-| Memory | 16 GB (15.6 GB usable), graphics memory limited to 53% OR 8.3 GB to avoid crashes and run overlays |
-| Frame generation off | about 16.2 fps native |
-| XeSS frame generation 2x | about 30.1 fps shown, on average |
-| 1% lows | 13 fps native |
-| 0.1% lows | 11 fps native |
-| Cpu Power | 17-18 W (Disabled turbo with turbo gets about 19-20 native) |
-
-Before the texture retention fix (release below), the same PC reached about 15 fps native and 24 shown at 2x, but graphics memory grew to about 10 GB within 20 minutes and then dropped to 1 fps or crashed. With the fix, play stayed stable with no drops, and fps rose over time instead of falling. Other Xe2 and Xe3 PCs, other settings and frame-generation factors above 2x are untested. The fix is a port of the texture retention work in Wave 1 of the Arc B580 performance stack; see [CONTINUE.md](CONTINUE.md) for what was and was not taken from it.
 
 ### Known limits
 
