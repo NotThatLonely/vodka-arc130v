@@ -39,7 +39,7 @@ In the open world with the Series S profile at 1080p, ray tracing on, XeSS Perfo
 
 ### Arc 130V results (Xe2, Lunar Lake)
 
-Reported by the person who ported it, on one PC, played by hand (not a scripted benchmark, no capture-free reference run, v0.9.4-arc130v.2):
+Reported by the person who ported it, on one PC, played by hand (not a scripted benchmark, no capture-free reference run, beta build, https://github.com/NotThatLonely/vodka-arc130v/actions/runs/53284220087):
 
 | | |
 | --- | --- |
