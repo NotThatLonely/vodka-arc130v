@@ -45,9 +45,12 @@ Reported by the person who ported it, on one PC, played by hand (not a scripted 
 | --- | --- |
 | Device | Dell 14 Plus 2-in-1 (DB04250) |
 | Processor and graphics | Core Ultra 5 226V, Intel Arc 130V (Xe2, integrated) |
-| Memory | 15.6 GB usable, graphics memory limit raised to 74% |
-| Frame generation off | about 17.4 fps native |
-| XeSS frame generation 2x | about 33.6 fps shown, on average |
+| Memory | 16 GB (15.6 GB usable), graphics memory limited to 53% OR 8.3 GB to avoid crashes and run overlays |
+| Frame generation off | about 16.2 fps native |
+| XeSS frame generation 2x | about 30.1 fps shown, on average |
+| 1% lows | 13 fps native |
+| 0.1% lows | 11 fps native |
+| Cpu Power | 17-18 W (Disabled turbo with turbo gets about 19-20 native) |
 
 Before the texture retention fix (release below), the same PC reached about 15 fps native and 24 shown at 2x, but graphics memory grew to about 10 GB within 20 minutes and then dropped to 1 fps or crashed. With the fix, play stayed stable with no drops, and fps rose over time instead of falling. Other Xe2 and Xe3 PCs, other settings and frame-generation factors above 2x are untested. The fix is a port of the texture retention work in Wave 1 of the Arc B580 performance stack; see [CONTINUE.md](CONTINUE.md) for what was and was not taken from it.
 
