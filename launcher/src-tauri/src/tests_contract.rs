@@ -90,7 +90,7 @@ fn empty_config_has_the_windows_wire_defaults() {
             "gameLanguage": "auto", "ultrawide": false, "noLetterbox": false, "disableNativeMods": false,
             "allowTearing": true, "vsync": false, "asyncCompute": true,
             "arcSizedConstants": true, "arcShortLists": true, "arcMeshRest": true, "arcShadowKills": true, "arcExposureWait": true,
-            "arcLdsFences": true, "arcMergeSnapshots": true, "arcDispatchOverlap": true, "arcXellTicks": true,
+            "arcLdsFences": true, "arcMergeSnapshots": true, "arcDispatchOverlap": true, "arcXellTicks": true, "arcEvenPace": false,
             "steadierSound": false, "weatherFix": false, "rainFix": true, "gpuCrashDiagnostics": false,
             "gpuCrashAuto": true,
             "dsInput": "auto", "dsTriggers": true, "dsTriggerStrength": "strong",

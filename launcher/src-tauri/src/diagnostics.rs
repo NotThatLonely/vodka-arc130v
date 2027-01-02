@@ -423,6 +423,7 @@ fn launch_values(opt: &config::LaunchOptions) -> serde_json::Map<String, serde_j
         "arcMergeSnapshots": opt.arc_merge_snapshots,
         "arcDispatchOverlap": opt.arc_dispatch_overlap,
         "arcXellTicks": opt.arc_xell_ticks,
+        "arcEvenPace": opt.arc_even_pace,
         "gameDisplay": crate::displays::kind(&opt.game_display),
     }) else {
         unreachable!("an object literal")

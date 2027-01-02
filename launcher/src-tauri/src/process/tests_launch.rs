@@ -877,6 +877,7 @@ const OPTIONAL_OVERRIDES: &[&str] = &[
     "LARP_SNAPSHOT_SCATTER",
     "LARP_PC_RENDER_OVERLAP",
     "LARP_XELL_TICKS",
+    "LARP_PC_EVEN_PACE",
 ];
 
 /// Every `"LARP_*"` key literal in `prepare_command`'s source, so a key added there later

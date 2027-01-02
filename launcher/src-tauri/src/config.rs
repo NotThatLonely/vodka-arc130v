@@ -124,6 +124,7 @@ pub struct LaunchOptions {
     pub arc_merge_snapshots: bool,
     pub arc_dispatch_overlap: bool,
     pub arc_xell_ticks: bool,
+    pub arc_even_pace: bool,
     pub steadier_sound: bool,
     pub weather_fix: bool,
     /// Restore missing rainfall during free roam.
@@ -241,6 +242,7 @@ impl Default for LaunchOptions {
             arc_merge_snapshots: true,
             arc_dispatch_overlap: true,
             arc_xell_ticks: true,
+            arc_even_pace: false,
             steadier_sound: false,
             weather_fix: false,
             rain_fix: true,

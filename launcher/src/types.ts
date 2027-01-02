@@ -75,6 +75,7 @@ export interface LaunchOptions {
   arcMergeSnapshots: boolean
   arcDispatchOverlap: boolean
   arcXellTicks: boolean
+  arcEvenPace: boolean
   steadierSound: boolean
   weatherFix: boolean
   rainFix: boolean

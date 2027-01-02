@@ -19,6 +19,8 @@ export default {
   "Raises FPS by about 20% on the Arc B390.": "Arc B390’da FPS’yi yaklaşık %20 artırır.",
   "Early XeLL timing": "Erken XeLL zamanlaması",
   "Starts Intel XeLL at the beginning of each frame.": "Intel XeLL’i her karenin başında başlatır.",
+  "Even frame pacing": "Eşit kare aralığı",
+  "Shows frames at the length the GPU usually needs, so motion is smoother. FPS is a little lower, by about the size of the frame-time swings. Off by default.": "Kareleri GPU'nun genelde ihtiyaç duyduğu sürede göstererek hareketi daha akıcı yapar. FPS, kare süresindeki dalgalanma kadar biraz düşer. Varsayılan olarak kapalıdır.",
   "For Intel Arc only": "Yalnızca Intel Arc için",
   "Leave everything on unless you are testing a problem.": "Bir sorunu test etmiyorsanız her şeyi açık bırakın.",
   "Simple": "Basit",

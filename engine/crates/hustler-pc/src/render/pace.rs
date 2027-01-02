@@ -5,7 +5,7 @@
 //! stands for all of them. It ticks once in the length of a frame, counted from its start, so that being late once does not add up; and an event
 //! happens once a tick, so no two waits for the same one end on one tick.
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// What a wait of the engine's is for: that one counts its frames.
@@ -24,6 +24,79 @@ fn length(asked: Duration, cap: Option<u32>) -> Duration {
         Some(least) if asked > SIXTIETH => asked.max(least),
         Some(least) => least,
         None => asked,
+    }
+}
+
+/// `LARP_PC_EVEN_PACE=1`: frames are shown at the length the card usually needs (its mean and its usual spread), so that a frame that is done early waits
+/// for its tick and the pictures come evenly. The rate is then a little below the card's best, by about that spread.
+fn even() -> bool {
+    static EVEN: OnceLock<bool> = OnceLock::new();
+    *EVEN.get_or_init(|| std::env::var("LARP_PC_EVEN_PACE").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Frames that say nothing: fewer than this many seen, or a single one longer than [`LONGEST`] (a load, a menu, a stall).
+const SEEN: u32 = 60;
+const LONGEST: Duration = Duration::from_millis(400);
+/// The weight of one frame in the mean and the spread.
+const WEIGHT: f64 = 0.02;
+/// The length changes only by this much of itself, and not sooner than [`HOLDS`] after the last change: a new length restarts the clock.
+const STEP: f64 = 0.10;
+const HOLDS: Duration = Duration::from_secs(2);
+
+/// What the engine's frames take lately, without what the pace slept.
+struct Smooth {
+    /// The begin of the last frame, and what was slept since.
+    last: Option<Instant>,
+    slept: Duration,
+    seen: u32,
+    mean: f64,
+    spread: f64,
+    /// The length in use (none: the player's and the engine's own), and since when.
+    held: Option<Duration>,
+    since: Option<Instant>,
+}
+
+impl Smooth {
+    const fn new() -> Smooth {
+        Smooth { last: None, slept: Duration::ZERO, seen: 0, mean: 0.0, spread: 0.0, held: None, since: None }
+    }
+
+    /// A frame begins `now`; `world`: the game is past its menus.
+    fn begins(&mut self, now: Instant, world: bool) {
+        let last = self.last.replace(now);
+        let slept = std::mem::take(&mut self.slept);
+        let Some(last) = last.filter(|_| world) else { return };
+        let work = now.saturating_duration_since(last).saturating_sub(slept);
+        if work.is_zero() || work > LONGEST {
+            return;
+        }
+        let w = work.as_secs_f64();
+        if self.seen == 0 {
+            self.mean = w;
+        }
+        self.seen = self.seen.saturating_add(1);
+        self.spread += WEIGHT * ((w - self.mean).abs() - self.spread);
+        self.mean += WEIGHT * (w - self.mean);
+    }
+
+    /// The length a frame is to have at least, once enough is known.
+    fn length(&mut self, now: Instant) -> Option<Duration> {
+        if self.seen < SEEN {
+            return None;
+        }
+        let wanted = Duration::from_secs_f64((self.mean + self.spread).min(LONGEST.as_secs_f64()));
+        let moves = match self.held {
+            None => true,
+            Some(held) => {
+                (wanted.as_secs_f64() - held.as_secs_f64()).abs() > STEP * held.as_secs_f64()
+                    && self.since.is_none_or(|since| now.saturating_duration_since(since) >= HOLDS)
+            }
+        };
+        if moves {
+            (self.held, self.since) = (Some(wanted), Some(now));
+            tracing::info!("PC renderer: even pacing holds frames to {wanted:?} (mean {:.1} ms, spread {:.1} ms)", self.mean * 1e3, self.spread * 1e3);
+        }
+        self.held
     }
 }
 
@@ -67,26 +140,38 @@ pub(super) struct Pace {
     begins: fn(Duration) -> u64,
     /// Waits that ended with their event, of them at once, and with their time; microseconds slept.
     counts: [AtomicU64; 4],
+    smooth: Mutex<Smooth>,
 }
 
 impl Pace {
     pub(super) fn new(cap: fn() -> Option<u32>, begins: fn(Duration) -> u64) -> Pace {
         let clock = Clock { asked: SIXTIETH, every: SIXTIETH, since: Instant::now(), first: 0, last: [0; 3] };
-        Pace { clock: Mutex::new(clock), cap, begins, counts: Default::default() }
+        Pace { clock: Mutex::new(clock), cap, begins, counts: Default::default(), smooth: Mutex::new(Smooth::new()) }
     }
 
     fn clock(&self) -> std::sync::MutexGuard<'_, Clock> {
         self.clock.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The length of a frame: the engine's and the player's, and with even pacing not shorter than what the card usually needs.
+    fn every(&self, asked: Duration, now: Instant) -> Duration {
+        let every = length(asked, (self.cap)());
+        if !even() {
+            return every;
+        }
+        let mut smooth = self.smooth.lock().unwrap_or_else(PoisonError::into_inner);
+        smooth.length(now).map_or(every, |usual| every.max(usual))
+    }
+
     /// The engine wants frames of so many microseconds (0: as it likes).
     pub(super) fn set(&self, microseconds: u32) {
         let asked = if microseconds == 0 { SIXTIETH } else { Duration::from_micros(microseconds.into()) };
-        let every = length(asked, (self.cap)());
+        let now = Instant::now();
+        let every = self.every(asked, now);
         {
             let mut c = self.clock();
             c.asked = asked;
-            c.set(every, Instant::now());
+            c.set(every, now);
         }
         tracing::info!("PC renderer: the engine wants a frame every {microseconds} microseconds; it gets one every {every:?}");
     }
@@ -99,7 +184,7 @@ impl Pace {
             let mut c = self.clock();
             let now = Instant::now();
             // (The player may have changed it.)
-            let every = length(c.asked, (self.cap)());
+            let every = self.every(c.asked, now);
             if every != c.every {
                 c.set(every, now);
             }
@@ -119,6 +204,13 @@ impl Pace {
         time.fetch_add(slept.as_micros() as u64, Relaxed);
         super::hold::slept(slept);
         let begins = event == FRAME && (came || how & BEGINS_ANYWAY != 0);
+        if even() {
+            let mut smooth = self.smooth.lock().unwrap_or_else(PoisonError::into_inner);
+            smooth.slept += slept;
+            if begins {
+                smooth.begins(Instant::now(), super::frames::world_drawn());
+            }
+        }
         (came, begins.then(|| (self.begins)(every)))
     }
 
@@ -183,6 +275,34 @@ mod tests {
         c.set(20 * MS, start + 50 * MS);
         assert_eq!(c.next(2, ever, start + 55 * MS), (4, 15 * MS));
         assert_eq!(c.next(0, ever, start + 55 * MS), (3, Duration::ZERO));
+    }
+
+    #[test]
+    fn even_pacing_holds_to_the_usual_length_and_not_to_a_stall() {
+        let start = Instant::now();
+        let mut s = Smooth::new();
+        let mut at = start;
+        assert_eq!(s.length(at), None);
+        // Frames of 60 to 80 ms (mean 70), then a stall of a second that is not counted.
+        for n in 0..200u32 {
+            at += (60 + 20 * (n % 2)) * MS;
+            s.begins(at, true);
+        }
+        at += 1000 * MS;
+        s.begins(at, true);
+        let held = s.length(at).expect("enough frames");
+        assert!(held > 70 * MS && held < 85 * MS, "{held:?}");
+        // Not moved again at once, or for a small change.
+        assert_eq!(s.length(at + MS), Some(held));
+        // What the pace slept is not work: 70 ms frames with 20 ms slept are 50 ms frames.
+        let mut t = Smooth::new();
+        let mut at = start;
+        for _ in 0..100 {
+            at += 70 * MS;
+            t.slept += 20 * MS;
+            t.begins(at, true);
+        }
+        assert!((t.mean - 0.050).abs() < 0.001, "{}", t.mean);
     }
 
     #[test]

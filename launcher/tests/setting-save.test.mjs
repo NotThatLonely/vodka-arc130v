@@ -558,9 +558,9 @@ test('Frame Warp is an NVIDIA switch that can always be turned off', () => {
   }
 })
 
-test('the launcher and the engine offer the same frame rate limits, every whole number from 20 to 240', async () => {
+test('the launcher and the engine offer the same frame rate limits, every whole number from 15 to 240', async () => {
   const { readFileSync } = await import('node:fs')
-  const every = Array.from({ length: 221 }, (_, i) => String(i + 20))
+  const every = Array.from({ length: 226 }, (_, i) => String(i + 15))
   for (const table of ['../../crates/larp-game/src/settings.rs', '../../engine/crates/larp-game/src/settings.rs']) {
     const rust = readFileSync(new URL(table, import.meta.url), 'utf8')
     const block = rust.slice(rust.indexOf('key: "frame_rate"'))

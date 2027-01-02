@@ -181,3 +181,10 @@ You are continuing a port of the VODKA game-compatibility layer (Rust, Hustler e
 - Lighting fix (variant A): Intel NARROW compute variants are off (`INTEL_NARROW_COMPUTE = false` in hustler-pack). The pack holds only the usual compute programs. `PACK` is "12", so the first start rebuilds the pack (about 11-15 minutes).
 - Variant B (if car lights are still blocky): also drop the mesh-stage uniform-only guard and `clean_legacy_mul` in larp-shader.
 - Not verified on hardware. Built as an artifact only, no release.
+
+## even-pace (2027-01-02): toggle and a lower fps cap floor
+
+- New launcher switch **Settings → Arc 130V → Performance → Even frame pacing** (`arcEvenPace`, off by default). When on, the launcher starts the game with `LARP_PC_EVEN_PACE=1`.
+- Engine side is in `hustler-pc/src/render/pace.rs`: it keeps a mean and spread of what the engine's frames take (without what the pace slept), and holds frames to mean + spread, so a frame that is done early waits for its tick. The length changes only by 10% steps, not more than once in 2 seconds, because a new length restarts the clock. Menus, loads and stalls over 400 ms do not count.
+- Cost: the rate is a little below the card's best, by about the spread of frame times. Not measured on hardware yet.
+- Frame-rate cap now starts at 15 (was 20): both `larp-game` settings tables, the tests for them, and the launcher slider follow.

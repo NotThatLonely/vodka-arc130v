@@ -20,6 +20,8 @@ export default {
   "Raises FPS by about 20% on the Arc B390.": "Tăng khoảng 20% FPS trên Arc B390.",
   "Early XeLL timing": "Nhịp XeLL sớm",
   "Starts Intel XeLL at the beginning of each frame.": "Khởi động Intel XeLL ở đầu mỗi khung hình.",
+  "Even frame pacing": "Nhịp khung hình đều",
+  "Shows frames at the length the GPU usually needs, so motion is smoother. FPS is a little lower, by about the size of the frame-time swings. Off by default.": "Hiển thị khung hình theo thời lượng GPU thường cần, giúp chuyển động mượt hơn. FPS giảm nhẹ, xấp xỉ mức dao động của thời gian khung hình. Mặc định tắt.",
   "For Intel Arc only": "Chỉ dành cho Intel Arc",
   "Leave everything on unless you are testing a problem.": "Hãy để bật tất cả, trừ khi bạn đang kiểm tra một sự cố.",
   "Simple": "Đơn giản",

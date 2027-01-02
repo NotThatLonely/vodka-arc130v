@@ -202,6 +202,7 @@ fn configured_play_and_balanced_have_distinct_environment_contracts() {
         arc_merge_snapshots: false,
         arc_dispatch_overlap: false,
         arc_xell_ticks: false,
+        arc_even_pace: false,
         weather_fix: true,
         rain_fix: false,
         gpu_crash_diagnostics: true,

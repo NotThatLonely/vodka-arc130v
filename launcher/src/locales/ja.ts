@@ -21,6 +21,8 @@ export default {
   "Raises FPS by about 20% on the Arc B390.": "Arc B390でFPSを約20%向上させます。",
   "Early XeLL timing": "XeLLの早期タイミング",
   "Starts Intel XeLL at the beginning of each frame.": "各フレームの始めにIntel XeLLを開始します。",
+  "Even frame pacing": "フレーム間隔の均一化",
+  "Shows frames at the length the GPU usually needs, so motion is smoother. FPS is a little lower, by about the size of the frame-time swings. Off by default.": "GPUが通常必要とする長さでフレームを表示し、動きをなめらかにします。FPSはフレーム時間の揺れ幅ほど少し下がります。既定ではオフです。",
   "For Intel Arc only": "Intel Arc専用",
   "Leave everything on unless you are testing a problem.": "問題を調べるとき以外は、すべてオンのままにしてください。",
   "Simple": "シンプル",

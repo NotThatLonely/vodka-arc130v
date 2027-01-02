@@ -519,6 +519,10 @@ fn build_for_adapter(
             child.env(key, "0");
         }
     }
+    // Off unless asked for, so it is only ever set to 1.
+    if launch.arc_even_pace {
+        child.env("LARP_PC_EVEN_PACE", "1");
+    }
     // Auto inherits both overrides, including a disabled HID reader. Native
     // wins over SDL in the runtime, so reset that preference when requesting
     // SDL. Auto mode still allows HID fallback if SDL cannot open the pad.

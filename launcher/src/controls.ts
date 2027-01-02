@@ -327,6 +327,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'arcEvenPace',
+    label: 'Even frame pacing',
+    description: 'Shows frames at the length the GPU usually needs, so motion is smoother. FPS is a little lower, by about the size of the frame-time swings. Off by default.',
+    control: 'toggle',
+  },
+  {
     key: 'arcXellTicks',
     label: 'Early XeLL timing',
     description: 'Starts Intel XeLL at the beginning of each frame.',

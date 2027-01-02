@@ -37,7 +37,7 @@ export const groups: Partial<Record<SettingsTab, Group[]>> = {
   arc: [
     ['Stability', ['arcSizedConstants', 'arcShortLists', 'arcMeshRest', 'arcShadowKills']],
     ['Image quality', ['arcExposureWait', 'arcLdsFences']],
-    ['Performance', ['arcMergeSnapshots', 'arcDispatchOverlap', 'arcXellTicks']],
+    ['Performance', ['arcMergeSnapshots', 'arcDispatchOverlap', 'arcXellTicks', 'arcEvenPace']],
   ],
   controls: [
     ['General', ['enabled']],

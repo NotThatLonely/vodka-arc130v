@@ -21,6 +21,8 @@ export default {
   "Raises FPS by about 20% on the Arc B390.": "在 Arc B390 上將 FPS 提高約 20%。",
   "Early XeLL timing": "提前 XeLL 時機",
   "Starts Intel XeLL at the beginning of each frame.": "在每個影格開始時啟動 Intel XeLL。",
+  "Even frame pacing": "均勻影格間隔",
+  "Shows frames at the length the GPU usually needs, so motion is smoother. FPS is a little lower, by about the size of the frame-time swings. Off by default.": "依 GPU 通常所需的時間顯示影格，讓動作更流暢。幀率會略為下降，幅度約等於影格時間的波動。預設關閉。",
   "For Intel Arc only": "僅適用於 Intel Arc",
   "Leave everything on unless you are testing a problem.": "除非正在排查問題，否則請全部保持開啟。",
   "Simple": "簡潔",

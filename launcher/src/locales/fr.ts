@@ -21,6 +21,8 @@ export default {
   "Raises FPS by about 20% on the Arc B390.": "Augmente les FPS d’environ 20 % sur l’Arc B390.",
   "Early XeLL timing": "Synchronisation XeLL anticipée",
   "Starts Intel XeLL at the beginning of each frame.": "Lance Intel XeLL au début de chaque image.",
+  "Even frame pacing": "Cadence d'images régulière",
+  "Shows frames at the length the GPU usually needs, so motion is smoother. FPS is a little lower, by about the size of the frame-time swings. Off by default.": "Affiche les images à la durée dont le GPU a d'ordinaire besoin, pour un mouvement plus fluide. Les FPS baissent un peu, d'environ l'écart de durée des images. Désactivé par défaut.",
   "For Intel Arc only": "Pour Intel Arc uniquement",
   "Leave everything on unless you are testing a problem.": "Laissez tout activé, sauf pour tester un problème.",
   "Simple": "Simple",

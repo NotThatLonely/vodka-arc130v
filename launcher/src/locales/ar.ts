@@ -19,6 +19,8 @@ export default {
   "Raises FPS by about 20% on the Arc B390.": "يرفع معدل الإطارات بنحو 20% على Arc B390.",
   "Early XeLL timing": "توقيت XeLL المبكر",
   "Starts Intel XeLL at the beginning of each frame.": "يبدأ Intel XeLL في بداية كل إطار.",
+  "Even frame pacing": "توقيت متساوٍ للإطارات",
+  "Shows frames at the length the GPU usually needs, so motion is smoother. FPS is a little lower, by about the size of the frame-time swings. Off by default.": "يعرض الإطارات بالمدة التي تحتاجها وحدة الرسوميات عادةً، فتصبح الحركة أكثر سلاسة. ينخفض معدل الإطارات قليلاً، بقدر تذبذب زمن الإطار. متوقف افتراضياً.",
   "For Intel Arc only": "لبطاقات Intel Arc فقط",
   "Leave everything on unless you are testing a problem.": "اترك كل شيء مفعّلًا ما لم تكن تختبر مشكلة.",
   "Simple": "بسيط",
