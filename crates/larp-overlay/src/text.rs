@@ -23,6 +23,8 @@ pub enum Face {
     ItalicBold,
     /// Italic 900, 118%: the mark and the large figures.
     ItalicBlack,
+    /// 700, 62%: the settings' titles, tabs and hints, as narrow as the game's.
+    Narrow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,14 +46,15 @@ const CAP_HEIGHT: f32 = 686.0;
 
 impl Face {
     fn font(self) -> &'static FontRef<'static> {
-        static FONTS: LazyLock<[FontRef<'static>; 6]> = LazyLock::new(|| {
-            let files: [&[u8]; 6] = [
+        static FONTS: LazyLock<[FontRef<'static>; 7]> = LazyLock::new(|| {
+            let files: [&[u8]; 7] = [
                 include_bytes!("../assets/Regular.ttf"),
                 include_bytes!("../assets/SemiBold.ttf"),
                 include_bytes!("../assets/Bold.ttf"),
                 include_bytes!("../assets/Heading.ttf"),
                 include_bytes!("../assets/ItalicBold.ttf"),
                 include_bytes!("../assets/ItalicBlack.ttf"),
+                include_bytes!("../assets/Narrow.ttf"),
             ];
             files.map(|bytes| FontRef::try_from_slice(bytes).expect("embedded overlay font"))
         });
@@ -71,6 +74,7 @@ struct Pen {
     font: &'static FontRef<'static>,
     unit: f32,
     tracking: f32,
+    narrow: bool,
     previous: Option<GlyphId>,
     advance: f32,
 }
@@ -80,7 +84,12 @@ impl Pen {
         Self {
             font: style.face.font(),
             unit: style.size.max(0.0) / EM,
-            tracking: if style.face == Face::ItalicBlack { -0.01 * EM } else { 0.0 },
+            tracking: match style.face {
+                Face::ItalicBlack => -0.01 * EM,
+                Face::Narrow => 0.02 * EM,
+                _ => 0.0,
+            },
+            narrow: style.face == Face::Narrow,
             previous: None,
             advance: 0.0,
         }
@@ -106,6 +115,10 @@ impl Pen {
         }
         let x = self.width();
         self.advance += self.font.h_advance_unscaled(id);
+        if c == ' ' && self.narrow {
+            // (Its own is too little between words in capitals.)
+            self.advance += 0.07 * EM;
+        }
         (Mark::Glyph(id), x)
     }
 }

@@ -115,8 +115,13 @@ impl Inputs {
         // (Instances come and go: a structure of them is always built.)
         sum.write_u32(if self.kind == TOP { 0 } else { self.count });
         for g in geometries {
-            let [kind, transform, formats, counts, ..] = g.0;
-            [kind, u64::from(transform != 0), formats, counts].iter().for_each(|&w| sum.write_u64(w));
+            if g.of_triangles() {
+                let [kind, transform, formats, counts, ..] = g.0;
+                [kind, u64::from(transform != 0), formats, counts].iter().for_each(|&w| sum.write_u64(w));
+            } else {
+                // Procedural AABB geometry: word 1 = AABBCount, word 3 = StrideInBytes (word 2 is GPU VA).
+                [g.0[0], g.0[1], g.0[3]].iter().for_each(|&w| sum.write_u64(w));
+            }
         }
         sum.finish()
     }
@@ -275,6 +280,22 @@ const CODE: [&[u8]; 4] = [
     include_bytes!("../../shaders/rays_instances.dxil"),
 ];
 
+/// Shared GPU buffer holding retained decoded 16-bit triangle indices for `ALLOW_UPDATE` BLASes (`#6015`).
+pub(super) struct KeptIndices {
+    pub(super) buffer: ID3D12Resource,
+    pub(super) va: u64,
+}
+
+/// Per-geometry metadata validating a retained decoded index slice on `PERFORM_UPDATE`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct KeptGeom {
+    /// Byte offset inside [`KeptIndices::buffer`], or `u64::MAX` for non-packed geometries.
+    pub(super) offset: u64,
+    pub(super) triangles: u32,
+    pub(super) vertices: u32,
+    pub(super) turned: bool,
+}
+
 /// Since the start.
 #[derive(Default)]
 pub(crate) struct Counts {
@@ -287,6 +308,8 @@ pub(crate) struct Counts {
     pub(super) instances: AtomicU64,
     pub(super) made_small: AtomicU64,
     pub(super) unpacked: AtomicU64,
+    pub(super) reused_indices: AtomicU64,
+    pub(super) dedup_indices: AtomicU64,
     pub(super) triangles: AtomicU64,
     /// Sizes the engine asked for; memory it took and gave back; what there was none for.
     asked: AtomicU64,
@@ -305,6 +328,8 @@ pub(crate) struct Rays {
     places: Mapped,
     /// By their places. Each belongs to whoever took it, until it is given back.
     taken: Mutex<HashMap<u64, Taken>>,
+    /// Retained decoded index buffers for `ALLOW_UPDATE` BLASes, keyed by structure offset (`at`).
+    kept_indices: Mutex<HashMap<u64, (Arc<KeptIndices>, Vec<KeptGeom>)>>,
     /// Given back, but still a structure for the card: since which frame, where, and its bytes. (Locked after `taken`, never before it.)
     fading: Mutex<Vec<(u64, u64, u64)>>,
     /// The stretch the engine deals out by itself.
@@ -456,11 +481,12 @@ impl Rays {
             least,
             // (`LARP_RT=off` is the launcher's "Ray tracing: Off".)
             on: [("LARP_PC_RENDER_RAYS", "0"), ("LARP_RT", "off")].iter().all(|(key, off)| std::env::var(key).is_ok_and(|v| v.trim() == *off).not()),
-            not_again: if of_nvidia(device) { ALLOW_COMPACTION } else { 0 },
+            not_again: if of_nvidia(device) || card::intel() { ALLOW_COMPACTION } else { 0 },
             structures,
             pool,
             places,
             taken: Mutex::default(),
+            kept_indices: Mutex::default(),
             fading: Mutex::default(),
             dealt: Mutex::default(),
             signature,
@@ -641,6 +667,7 @@ impl Rays {
         if let Some((place, bytes)) = t.beside {
             self.pool.leave(place, bytes, now);
         }
+        self.clear_kept_at(at);
         if t.dealt {
             self.structures.leave_memory(at, t.len, now);
         } else {
@@ -685,6 +712,43 @@ impl Rays {
         place.unwrap_or(NOWHERE)
     }
 
+    /// Retained decoded index buffers for `address`, if any (`ALLOW_UPDATE` BLAS reuse).
+    pub(super) fn kept_indices(&self, address: u64) -> Option<(Arc<KeptIndices>, Vec<KeptGeom>)> {
+        if !self.holds(address) {
+            return None;
+        }
+        self.kept_indices.lock().unwrap_or_else(|e| e.into_inner()).get(&(address - self.structures.va)).cloned()
+    }
+
+    /// Stores or clears retained decoded index buffers for `address`, deferring release of any unreferenced buffer.
+    pub(super) fn set_kept_indices(&self, address: u64, entry: Option<(Arc<KeptIndices>, Vec<KeptGeom>)>) {
+        if !self.holds(address) {
+            return;
+        }
+        let at = address - self.structures.va;
+        let old = {
+            let mut map = self.kept_indices.lock().unwrap_or_else(|e| e.into_inner());
+            match entry {
+                Some(e) => map.insert(at, e),
+                None => map.remove(&at),
+            }
+        };
+        if let Some((buf, _)) = old
+            && let Ok(owned) = Arc::try_unwrap(buf)
+        {
+            self.no_longer(owned.buffer);
+        }
+    }
+
+    fn clear_kept_at(&self, at: u64) {
+        let old = self.kept_indices.lock().unwrap_or_else(|e| e.into_inner()).remove(&at);
+        if let Some((buf, _)) = old
+            && let Ok(owned) = Arc::try_unwrap(buf)
+        {
+            self.no_longer(owned.buffer);
+        }
+    }
+
     /// A structure was made smaller: what is kept beside it goes along. (The first one's lists still find it where it was.)
     pub(super) fn made_small(&self, from: u64, to: u64) {
         let [from, to] = [from, to].map(|a| a.wrapping_sub(self.structures.va));
@@ -702,6 +766,20 @@ impl Rays {
                 self.pool.leave(place, bytes, self.frame.load(Relaxed));
             }
             (t.built, t.beside) = (source.built.map(|b| Built { small: true, ..b }), source.beside);
+        }
+        drop(taken);
+        let moved_kept = {
+            let mut map = self.kept_indices.lock().unwrap_or_else(|e| e.into_inner());
+            let src = map.remove(&from);
+            match src {
+                Some(e) => map.insert(to, e),
+                None => map.remove(&to),
+            }
+        };
+        if let Some((buf, _)) = moved_kept
+            && let Ok(owned) = Arc::try_unwrap(buf)
+        {
+            self.no_longer(owned.buffer);
         }
         self.places.put((to / ALIGN) as u32, source.beside.map_or(UNKEPT, |(place, _)| place as u32));
     }
@@ -765,7 +843,7 @@ impl Rays {
         let stretch: u64 = self.dealt.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|s| s.1).sum();
         let ((taken, memory), (kept, pool)) = (self.structures.bytes(), self.pool.bytes());
         format!(
-            "structures: {} built ({} of the game's files, {} in place of an update), {} brought up to date, {} of instances ({} instances), {} made smaller; {} buffers unpacked, \
+            "structures: {} built ({} of the game's files, {} in place of an update), {} brought up to date, {} of instances ({} instances), {} made smaller; {} buffers unpacked ({} reused, {} deduped), \
              {} triangles kept; {alive} there ({built} built), {} MiB in pieces of the engine's {} MiB, {} MiB in all with {} MiB of memory, triangles beside them {} of {} MiB; \
              {} sizes asked, {} taken, {} given back, {} without memory",
             n(&c.built),
@@ -776,6 +854,8 @@ impl Rays {
             n(&c.instances),
             n(&c.made_small),
             n(&c.unpacked),
+            n(&c.reused_indices),
+            n(&c.dedup_indices),
             n(&c.triangles),
             pieces >> 20,
             stretch >> 20,

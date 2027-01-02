@@ -119,7 +119,7 @@ impl Recorder {
     fn keep_texels(&mut self, list: &ID3D12GraphicsCommandList7, all: &[(&Arc<Tex>, u32, &ID3D12Resource)]) {
         let part = |plane: u32| Range { mips: [0, 1], slices: [0, 1], planes: [plane, 1] };
         all.iter().for_each(|&(from, plane, _)| self.tracker.visit(from, part(plane)));
-        self.tracker.emit(list);
+        self.overlap.emit(&mut self.tracker, list);
         for &(from, plane, to) in all {
             let place = |resource: &ID3D12Resource, part: u32| D3D12_TEXTURE_COPY_LOCATION {
                 // SAFETY: only lent to the call below.
@@ -189,7 +189,7 @@ impl Recorder {
             let marker = Kind::Bias.marker(card.place.number);
             // (The card may have written the constants itself.)
             self.tracker.memory();
-            self.tracker.emit(list);
+            self.overlap.emit(&mut self.tracker, list);
             // SAFETY: an open list; four bytes the program just read, and the second word of a marker of ours.
             unsafe { list.CopyBufferRegion(&markers.buffer, Markers::at(marker) + 4, buffer, from, 4) };
             markers.sign(list, marker, card.ticket);
@@ -298,7 +298,7 @@ impl Recorder {
         let whole = Range::whole(&run.picture);
         self.mark(clock::ASIDE, || "lists of our own".into());
         self.tracker.visit(&run.picture, whole);
-        self.tracker.emit(list);
+        self.overlap.emit(&mut self.tracker, list);
         let slot = self.ring_slots(2);
         let done = skin::record(&r.device, list, run, after, [r.views.hand(slot), r.views.hand(slot + 1)], r.views.card(slot));
         self.tracker.after_visit(&run.picture, whole);

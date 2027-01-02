@@ -1,6 +1,4 @@
-# VODKA for Intel Arc 130V (Xe2) (unofficial fork)
-
-> **This is the Arc 130V port.** It was Arc G3 / Arc B390 (Xe3) and is being ported to Intel Arc 130V (Lunar Lake, Xe2). It starts from two community fixes for Intel Xe2 (white screen and ray-counter fixes; Arc B580 performance work), see [CONTINUE.md](CONTINUE.md). Measurements and "Arc B390" / "Arc G3" remarks below were made on the old Xe3 PC and are kept as history.
+# VODKA for Intel Arc and NVIDIA RTX (unofficial fork)
 
 This is an unofficial fork of [VODKA by skuza](https://git.gtahub.st/skuza/vodka), based on **v0.9.2** and changed in December 2026, that makes it run on Intel Arc under Windows. Since v0.9.3-arc.1 it runs the game with the Hustler engine by CoinTosser, and since v0.9.4-arc.1 it also runs well on an NVIDIA RTX card. Upstream supports NVIDIA and AMD only. On the test PC below, upstream v0.7.7, where this fork started, lost the GPU seconds after the world appeared, every time.
 
@@ -15,8 +13,8 @@ This is an unofficial fork of [VODKA by skuza](https://git.gtahub.st/skuza/vodka
 - **GPU hangs and page faults on Arc:** guarded ray queries in 22 replacement shaders, shorter command lists with one allocator each, sized constant buffers, and a safer order when resources are released.
 - **Wrong picture on Arc:** fixes for a white screen (exposure) and for dark tiles on faces and clothes.
 - **Integrated GPUs:** shared memory is counted, so the game no longer sees a card with 128 MB. Game threads use more than the 2 fastest cores.
-- **XeSS frame generation:** 2x to 6x and off can be changed in **F10** while playing, if it was on at launch. XeLL now waits before the game's tick.
-- **5x and 6x are experimental.** Intel's library stops at 4x. This build raises that limit in memory while the game runs, which Intel's licence for the library does not allow. No Intel file is changed or included. An unknown version of the library stays at 4x. Start the game above 4x to switch to 5x or 6x in F10. The idea is FakeMichau's (dlssg-to-xefg).
+- **XeSS frame generation:** off and 2x to 6x can be changed in **F10** while playing. XeLL now waits before the game's tick.
+- **5x and 6x are experimental.** Intel's library stops at 4x. This build raises that limit in memory while the game runs, which Intel's licence for the library does not allow. No Intel file is changed or included. An unknown version of the library stays at 4x. The idea is FakeMichau's (dlssg-to-xefg).
 - **Overlapping dispatches (experimental):** 3 to 5% more fps on the test PC. Found by D4ZH, seen in Battlemage Unified's port.
 - **Settings → Arc 130V** in the launcher has a switch for the short command lists and one for the overlapping dispatches. Both are on by default and exist for testing.
 - **Fast simulation** (off by default): distant and hidden people, traffic and sound update less often. It comes from [PengVIn](https://git.gtahub.st/Panzanella/PengVIn) by Panzanella, brought to Windows by LITH's Anachronic.
@@ -29,27 +27,13 @@ The measurements, the dead ends and the credits for each fix are in [docs/engine
 | | |
 | --- | --- |
 | Device | MSI Claw 8 EX AI+ |
-| Processor | Intel Arc G3 Extreme, 14 cores (the Xe3 PC; the Arc 130V PC is not described here yet) |
+| Processor | Intel Arc G3 Extreme, 14 cores |
 | Graphics | Intel Arc B390 (Xe3, integrated), driver 32.0.101.9175. NVIDIA RTX 5070 Ti 16 GB in an eGPU box (PCIe 4.0 x4), driver 621.47 |
 | Memory | 32 GB at 8533 MT/s, shared with the graphics |
 | Screen | 1920x1200, 120 Hz |
 | System | Windows 11 |
 
 In the open world with the Series S profile at 1080p, ray tracing on, XeSS Performance, textures 2 levels down and crowds and traffic at 50%, v0.8.1 rendered about 18 to 20 fps. In a flyover of downtown at 1200p with v0.9.1 and objects drawn to 50% of the distance, it renders about 22 fps and shows about 80 at 4x. Input still feels like the rendered rate.
-
-### Arc 130V results (Xe2, Lunar Lake)
-
-Reported by the person who ported it, on one PC, played by hand (not a scripted benchmark, no capture-free reference run):
-
-| | |
-| --- | --- |
-| Device | Dell 14 Plus 2-in-1 (DB04250) |
-| Processor and graphics | Core Ultra 5 226V, Intel Arc 130V (Xe2, integrated) |
-| Memory | 15.6 GB usable, graphics memory limit raised to 74% |
-| Frame generation off | about 14.2 fps native |
-| XeSS frame generation 2x | about 27.4 fps shown, on average |
-
-Before the texture retention fix (release below), the same PC reached about 15 fps native and 24 shown at 2x, but graphics memory grew to about 10 GB within 20 minutes and then dropped to 1 fps or crashed. With the fix, play stayed stable with no drops, and fps rose over time instead of falling. Other Xe2 and Xe3 PCs, other settings and frame-generation factors above 2x are untested. The fix is a port of the texture retention work in Wave 1 of the Arc B580 performance stack; see [CONTINUE.md](CONTINUE.md) for what was and was not taken from it.
 
 ### Known limits
 
@@ -130,6 +114,7 @@ To watch the opening videos, turn off **Settings → Game → Skip intro videos*
 ### In-game settings and performance
 
 - **F9** is the default performance overlay key. It cycles through a minimal overlay with only the FPS on screen, the compact overlay, the full overlay and off. The last two show the running VODKA version, FPS and frame time. The full view plots the last 120 frames and marks hitches with a dot and their duration.
+- **Vodka-Arc130V Settings** in the game's pause menu opens the same settings as F10. **Quit Game** below it closes the game after a question.
 - **F10** opens **Graphics**, **Display**, **Controls**, **Key bindings**, **DualSense**, **Controller**, **Advanced** and **Game**, where **Quit Game** closes the game after a second press. Click a tab, scroll the list and drag sliders, or use Tab and the arrow keys. On a controller, use the shoulder buttons and D-pad. The info panel shows when each change takes effect. Set the resolution in the launcher before starting the game.
 - To restore one setting, choose **Reset to default**, press Delete or use X on a controller. An orange dot marks a saved value that differs from the default.
 
@@ -146,8 +131,8 @@ Find these settings under **F10 → Display → Overlays**. The launcher also of
 - **Performance overlay key** changes the shortcut immediately. Choose **Off** to disable the shortcut while keeping the launch setting independent. The overlay takes priority over other shortcuts on the same key, including the **F11** alert control. **F10** stays reserved for settings. In `settings.ini`, set `panel_key = f12` or `panel_key = off` under `[picture]`. For direct launches, `LARP_PANEL_KEY` overrides this setting.
 - **Performance overlay size** scales the panel from 75% to 200% (default 100%). Enable **Performance overlay** in the launcher to see the size control there. The panel shrinks to fit. For direct `vodka.exe` launches, `LARP_PANEL_SCALE` overrides the saved size. In the launcher, use the size selector.
 - **Performance overlay position** moves the panel to any corner. The default is top left. Set `LARP_PANEL_POSITION` to `top-left`, `top-right`, `bottom-left` or `bottom-right` to override `panel_position`.
-- **Settings menu size** scales F10 from 75% to 115% (default 100%). `LARP_MENU_SCALE` overrides `menu_scale`.
-- **Overlay opacity** sets the background of the performance overlay, settings menu and notices from 40% to 100% (default 80%). `LARP_OVERLAY_OPACITY` overrides `overlay_opacity`. Both percentage overrides accept `85`, `85%` or `0.85`. F10 saves these choices in `settings.ini`.
+- **Settings menu size** scales the text and controls of F10 from 75% to 115% (default 100%). The menu always covers the screen. `LARP_MENU_SCALE` overrides `menu_scale`.
+- **Overlay opacity** sets the background of the performance overlay and notices from 40% to 100% (default 80%). `LARP_OVERLAY_OPACITY` overrides `overlay_opacity`. Both percentage overrides accept `85`, `85%` or `0.85`. F10 saves these choices in `settings.ini`.
 - Open **F10 → Display → Performance alerts** to change the default **Auto** mode. Press **F11** during a warning to dismiss alerts until you restart the game. **Always** shows what limits FPS at the top of the screen. In this mode, **F11** hides or shows the bar. Choose **Off** to stop alerts.
 
 ### First-person camera
@@ -464,13 +449,14 @@ The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and bundles it with
 This fork's engine:
 
 - **Hustler**, by **CoinTosser** (GPL-3.0-or-later), is the engine in `engine/`. It stands on VODKA and larp.
-- **[PengVIn](https://git.gtahub.st/Panzanella/PengVIn)**, by **Panzanella** (GPL-3.0-or-later), wrote Fast simulation. **Anachronic**, by **LITH** (GPL-3.0-or-later), brought it to Windows. The values of the quality preset **Handheld** are PengVIn's, too, and so is the idea to turn ray tracing off by part.
+- **[PengVIn](https://git.gtahub.st/Panzanella/PengVIn)**, by **Panzanella** (GPL-3.0-or-later), wrote Fast simulation. **Anachronic**, by **LITH** (GPL-3.0-or-later), brought it to Windows. The simpler details of the quality preset **Potato** are PengVIn's, too, and so is the idea to turn ray tracing off by part.
 - Ray Reconstruction comes from Hustler 2.1, which has it from Fidelity. The engine's table of reflection sizes was found by sov87, aqu1nex and Nerr (larp-rt-ultra). Raw reflections were found by Beer (Foxhound's beer), and are switched as in Darner, by TrustNo1 and contributors, where sharpening after the upscaler comes from too. DLSS 5 comes from larp-dilih by bangforyourbuck-sudo, somacoder, Git-Uzair, morphberry, Giuseppe Barchetta, Jx275 and amazedturnip. All GPL-3.0. Frame Warp comes from Darner too, with the work of tomk134 (vodka-fw), chasmlol (reflex2-framewarp-reshade) and lixonik in it. LarpCity (#2811) met NVIDIA's stale constants before this fork did.
 - **[Vodka Continued](https://git.gtahub.st/ClemEsBot1/vodka-continued)**, by **Ibn_razzi** (GPL-3.0-or-later), brought the faster recording of the card's lists, with work of **hungryshark** (HungrySharkNet), **tikD1337** and TrustNo1 for Darner in it, and with **ClemEsBot1** faster streaming and fixes for the renderer.
 - Most guards against crashes in the engine's own program come from Darner, by TrustNo1 and contributors, with work of HungrySharkNet and **Baphomet** in the renderer. In them is work from VODKA by grosterr, sanleesam, man4red, switchboy and BigBungus1234, from the LinkoArts fork of larp and from clancy-larp by ka1qux. All GPL-3.0-or-later.
 - The light in rooms with ray tracing off is Darner's, by TrustNo1 and contributors (GPL-3.0-or-later).
 - One ray query for all places of a program is the idea of **Ritchietos** (larc-linux, GPL-3.0-or-later).
 - **Noologos** and **yaro** wrote the native `insertq` for Intel processors.
+- **[EngineHook](https://git.gtahub.st/EngineHook/EngineHook)** 3.2 (GPL-3.0-or-later) wrote the second shader translator, which makes some compute programs for Intel Arc ([NOTICE](engine/crates/enginehook-decompiler/NOTICE.md)). **[NotThatLonely](https://github.com/NotThatLonely/vodka-arc130v)** (GPL-3.0-or-later) fitted it to this engine and found that building the ray tracing structures can overlap on Arc.
 
 VODKA:
 

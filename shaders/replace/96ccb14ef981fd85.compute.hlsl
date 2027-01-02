@@ -7116,15 +7116,19 @@ void comp_main()
         _92[_22268] = 0u;
         uint _22271 = (_22238 + 16u) >> 2u;
         _92[_22271] = 0u;
+        GroupMemoryBarrier();
         uint _22273;
         InterlockedMin(_92[_22263], (_22221 < _22187) ? _22221 : _22187, _22273);
         uint _22277 = (_22213 + 2096u) >> 2u;
         uint _22279;
         InterlockedMax(_92[_22277], (_22229 > _22187) ? _22229 : _22187, _22279);
+        GroupMemoryBarrier();
         uint _22285 = _92[_22263];
         uint _22286 = _92[_22266];
+        GroupMemoryBarrier();
         _92[_22263] = 4294967295u;
         _92[_22266] = 0u;
+        GroupMemoryBarrier();
         uint _22287;
         InterlockedAdd(_92[_22268], uint((_22246 == 0.0f) ? 0.0f : _22247), _22287);
         uint _22292;
@@ -7133,6 +7137,7 @@ void comp_main()
         InterlockedMin(_92[_22263], (_22256 < _22179) ? _22256 : _22179, _22293);
         uint _22294;
         InterlockedMax(_92[_22277], (_22245 > _22179) ? _22245 : _22179, _22294);
+        GroupMemoryBarrier();
         uint _22295 = _92[_22268];
         uint _22297 = _92[_22263];
         uint _22298 = _92[_22266];

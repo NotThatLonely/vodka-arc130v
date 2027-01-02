@@ -53,7 +53,14 @@ pub struct FrameGeneration {
 pub struct Full {
     pub gpu_percent: Option<f32>,
     pub copied_mb: Option<f32>,
+    /// The card's time of a frame for making it larger, and for the pictures between it and the one before (milliseconds).
+    pub upscale_ms: Option<f32>,
+    pub generation_ms: Option<f32>,
     pub cpu: Option<Cpu>,
+    /// What the graphics card, the processor's cores and all of the processor's chip draw.
+    pub gpu_watts: Option<f32>,
+    pub cpu_watts: Option<f32>,
+    pub chip_watts: Option<f32>,
     pub ram: u64,
     /// Physical memory of the PC, for the RAM bar; 0 if not known.
     pub ram_total: u64,
@@ -122,6 +129,20 @@ mod tests {
         };
         assert_eq!(geometry(88.0), geometry(89.0));
         assert_eq!(geometry(89.0), geometry(90.0));
+    }
+
+    #[test]
+    fn what_each_part_draws_stands_below_how_busy_it_is() {
+        let labels = |full| {
+            let view = PerfView { full: Some(Box::new(full)), ..PerfView::default() };
+            let meters = Layout::new(&view).blocks.into_iter().filter_map(|(_, b)| if let Block::Meter { label, .. } = b { Some(label) } else { None });
+            meters.collect::<Vec<_>>()
+        };
+        let cpu = Some(Cpu { own: 46.0, pc: 52.0, busiest_thread: None });
+        let busy = Full { gpu_percent: Some(97.0), cpu, ..Full::default() };
+        assert_eq!(labels(busy.clone()), ["GPU", "CPU", "Whole PC", "RAM"]);
+        let all = Full { gpu_watts: Some(14.2), cpu_watts: Some(8.3), chip_watts: Some(28.0), ..busy };
+        assert_eq!(labels(all), ["GPU", "GPU power", "CPU", "CPU power", "Whole PC", "Whole chip power", "RAM"]);
     }
 
     fn check_size(view: &PerfView, scale: f32) {

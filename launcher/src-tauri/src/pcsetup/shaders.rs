@@ -432,7 +432,8 @@ mod tests {
         }
         // Names alone do not make the pack of this release.
         fs::create_dir_all(bundled.join("nvidia-od")).unwrap();
-        for name in RELEASE_SHADERS.iter().copied().chain([SHADOW_OD]) {
+        fs::create_dir_all(bundled.join("wave16")).unwrap();
+        for name in RELEASE_SHADERS.iter().copied().chain([SHADOW_OD]).chain(WAVE16_SHADERS.iter().copied()) {
             fs::write(bundled.join(name), b"fixture").unwrap();
         }
         let error = ensure_bundled(&bundled).unwrap_err().to_string();

@@ -126,6 +126,18 @@ pub fn pads_now() -> pad::PadState {
     frame::pads_now()
 }
 
+/// For a panel of ours, whose buttons to show: whether the pad in the player's hands is a PlayStation one; `None`: they use keys and mouse.
+/// `pressed`: a pad did something just now (while the panel has the input nothing notes that).
+pub fn playstation_pad(pressed: bool) -> Option<bool> {
+    let (last, sony, other) = (pad::last_input(), playstation::present(), xinput::connected());
+    match last {
+        Some(pad::LastInput::PlayStationPad) => Some(true),
+        Some(pad::LastInput::KeyboardMouse) if !pressed => None,
+        None if !pressed && !sony && !other => None,
+        _ => Some(sony && !other),
+    }
+}
+
 /// How long ago the player last did something in the game's window with a pad, a key or the mouse, in a panel of ours too; `None`: nothing yet. What a script of inputs or a scene presses is nobody's hand.
 pub fn untouched_for() -> Option<std::time::Duration> {
     frame::untouched_for()

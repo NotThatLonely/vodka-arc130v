@@ -99,19 +99,34 @@ impl Module {
         {
             return;
         }
-        if self.pixel_stage && !pixel_wave_skip_enabled() {
-            return;
-        }
         // `dx.op.waveAnyTrue` excludes pixel helper lanes, which can corrupt
         // downstream screen-space derivatives or quad ops; disallow dynamic
         // wave skipping in pixel stages until helper-independent demand is proven.
         let allow_wave_skip = wave_fast_skip_enabled() && !self.pixel_stage;
         let allow_loops = loop_lighting_gates_enabled();
-        let uniform_strict = self.wave_uniform_mode() == (true, true);
+        let uniform_strict = self.wave_uniform_mode().0;
+        if self.pixel_stage && !uniform_strict && !pixel_wave_skip_enabled() {
+            return;
+        }
         if !uniform_strict && !allow_wave_skip {
             return;
         }
         self.guard_material_work_with(uniform_strict, allow_wave_skip, allow_loops);
+    }
+
+    /// Static-uniform-only gating for mesh stages (never emits `waveAnyTrue`).
+    pub(crate) fn guard_material_work_uniform_only(&mut self) {
+        if !lighting_gates_enabled()
+            || self.blocks.is_empty()
+            || self.blocks.len() > MAX_BLOCKS_FOR_GATING
+        {
+            return;
+        }
+        if !self.wave_uniform_mode().0 {
+            return;
+        }
+        let allow_loops = loop_lighting_gates_enabled();
+        self.guard_material_work_with(true, false, allow_loops);
     }
 
     pub(crate) fn guard_material_work_with(
@@ -714,5 +729,71 @@ mod tests {
         let before = s.m.blocks.len();
         s.m.guard_material_work_with(false, true, true);
         assert_eq!(s.m.blocks.len(), before, "derivative opcodes 83..=86 must never move into a gate");
+    }
+
+    #[test]
+    fn pixel_and_mesh_stages_gate_uniform_conditions_without_wave_any_true() {
+        // Pixel stage on non-NVIDIA host must still gate static uniform conditions without waveAnyTrue.
+        let mut ps = crate::emit::shader::Shader::new(true);
+        ps.m.set_wave_uniform(true, false);
+        let pb = ps.entry;
+        let ud_h = ps.user_data_handle();
+        let k0 = ps.m.i32(0);
+        let cb = ps.op(pb, "cbufferLoadLegacy.i32", Attr::ReadOnly, ps.t.cbuf_ret, 59, &[ud_h, k0]);
+        let flag_i = ps.m.extract(pb, cb, 0);
+        let pcond = ps.m.cmp(pb, pred::NE, flag_i, k0);
+        let raw_x = ps.m.extract(pb, cb, 1);
+        let px = ps.m.cast(pb, super::super::Cast::Bitcast, raw_x, ps.t.f32);
+        let one = ps.m.f32(1.0f32.to_bits());
+        let mut acc = px;
+        for _ in 0..14 {
+            acc = ps.op(pb, "tertiary.f32", Attr::ReadNone, ps.t.f32, 46, &[acc, px, one]);
+        }
+        let zf = ps.m.f32(0.0f32.to_bits());
+        let psel = ps.m.select(pb, pcond, acc, zf);
+        let col0 = ps.m.i8(0);
+        ps.op(pb, "storeOutput.f32", Attr::NoUnwind, ps.t.void, 5, &[k0, k0, col0, psel]);
+        ps.m.terminate(pb, Term::Ret);
+        let pb_before = ps.m.blocks.len();
+        ps.m.guard_material_work();
+        assert_eq!(ps.m.blocks.len(), pb_before + 2, "pixel static-uniform gate must apply on non-NVIDIA");
+        assert!(
+            !ps.m.blocks.iter().flat_map(|b| &b.body).any(|&id| ps.m.call_args(V::Inst(id), "dx.op.waveAnyTrue").is_some()),
+            "pixel gate must never emit waveAnyTrue"
+        );
+
+        // Mesh stage (`guard_material_work_uniform_only`) gates static uniform cones without waveAnyTrue,
+        // and leaves per-lane selects untouched (even with wave_fast_skip enabled globally).
+        let mut ms = crate::emit::shader::Shader::new(false);
+        ms.m.set_wave_uniform(true, false);
+        let mb = ms.entry;
+        let mk0 = ms.m.i32(0);
+        let mone = ms.m.f32(1.0f32.to_bits());
+        let mzf = ms.m.f32(0.0f32.to_bits());
+        let m_udh = ms.user_data_handle();
+        let m_cb = ms.op(mb, "cbufferLoadLegacy.i32", Attr::ReadOnly, ms.t.cbuf_ret, 59, &[m_udh, mk0]);
+        let mflag = ms.m.extract(mb, m_cb, 0);
+        let mcond = ms.m.cmp(mb, pred::NE, mflag, mk0);
+        let mraw = ms.m.extract(mb, m_cb, 1);
+        let mx = ms.m.cast(mb, super::super::Cast::Bitcast, mraw, ms.t.f32);
+        let mut macc = mx;
+        for _ in 0..14 {
+            macc = ms.op(mb, "tertiary.f32", Attr::ReadNone, ms.t.f32, 46, &[macc, mx, mone]);
+        }
+        let msel = ms.m.select(mb, mcond, macc, mzf);
+        let tid = ms.op(mb, "flattenedThreadIdInGroup.i32", Attr::ReadNone, ms.t.i32, 96, &[]);
+        let lcond = ms.m.cmp(mb, pred::NE, tid, mk0);
+        let lsel = ms.m.select(mb, lcond, mx, mzf);
+        let ptr_mo = ms.m.global("mo", ms.t.f32, 3);
+        let sum_m = ms.m.bin(mb, Bin::Add, msel, lsel);
+        ms.m.store(mb, ptr_mo, sum_m);
+        ms.m.terminate(mb, Term::Ret);
+        let mb_before = ms.m.blocks.len();
+        ms.m.guard_material_work_uniform_only();
+        assert_eq!(ms.m.blocks.len(), mb_before + 2, "mesh uniform-only gate must gate static uniform branch");
+        assert!(
+            !ms.m.blocks.iter().flat_map(|b| &b.body).any(|&id| ms.m.call_args(V::Inst(id), "dx.op.waveAnyTrue").is_some()),
+            "mesh stage must never emit waveAnyTrue"
+        );
     }
 }

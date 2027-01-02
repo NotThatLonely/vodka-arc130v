@@ -173,6 +173,7 @@ impl Field {
         if blocks.end > b.blocks.len() {
             return Err("past the end of a field".into());
         }
+        let mut added = Vec::new();
         for n in blocks.clone() {
             if b.blocks[n].heap.is_some() {
                 continue;
@@ -185,12 +186,25 @@ impl Field {
             };
             let mut heap: Option<ID3D12Heap> = None;
             // SAFETY: a plain creation.
-            unsafe { self.device.CreateHeap(&desc, &mut heap) }.map_err(err("a field's memory"))?;
-            let heap = heap.ok_or("no memory for a field")?;
+            let res = unsafe { self.device.CreateHeap(&desc, &mut heap) }
+                .map_err(err("a field's memory"))
+                .and_then(|()| heap.ok_or_else(|| "no memory for a field".into()));
+            let heap = match res {
+                Ok(heap) => heap,
+                Err(why) => {
+                    for m in added {
+                        self.map(m, None);
+                        b.blocks[m].heap = None;
+                        b.backed -= 1;
+                    }
+                    return Err(why);
+                }
+            };
             card::stays(&self.device, &heap, true);
             self.map(n, Some(&heap));
             b.blocks[n].heap = Some(heap);
             b.backed += 1;
+            added.push(n);
         }
         blocks.for_each(|n| b.blocks[n].pieces += 1);
         Ok(())

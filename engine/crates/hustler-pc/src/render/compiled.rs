@@ -35,7 +35,7 @@ pub(super) const HEAD: usize = 64;
 /// An entry: the blob's name (16), its place in the file and its length (8 each), its sum, and the sum of all that (8 each).
 pub(super) const ENTRY: usize = 48;
 /// Blobs that wait to be written, at the most. Whoever has one more waits.
-const WAITING: usize = 256;
+const WAITING: usize = 1024;
 /// Others may read the files, not write them.
 const SHARE_READ: u32 = 1;
 

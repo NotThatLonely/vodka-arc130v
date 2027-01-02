@@ -9,7 +9,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{
     AtomicU8, AtomicU32, AtomicU64,
-    Ordering::{AcqRel, Acquire, Relaxed},
+    Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
@@ -151,6 +151,10 @@ pub(crate) struct Tex {
     pub(crate) in_place: Option<InPlace>,
     /// How the title lays it out in its memory (`D3D12_TEXTURE_LAYOUT`, its own numbers and all).
     pub(crate) laid: u32,
+    /// Last frame a texture copy read this texture (for `unread.rs`).
+    asked: AtomicU64,
+    /// Persistent descriptor slots that have held a view of this texture (for `unread.rs`).
+    slots: Mutex<Vec<u32>>,
 }
 
 // SAFETY: D3D12 resources are free-threaded.
@@ -175,6 +179,36 @@ impl Tex {
     /// Shaders may write it.
     pub(crate) fn written(&self) -> bool {
         self.flags & UNORDERED != 0 || self.twins[0].is_some()
+    }
+
+    /// Notes that a GPU copy read this texture during the current frame.
+    #[inline]
+    pub(crate) fn is_asked(&self) {
+        self.asked.fetch_max(super::frames::now(), Release);
+    }
+
+    /// Highest frame on which a GPU copy read this texture.
+    #[inline]
+    pub(crate) fn asked(&self) -> u64 {
+        self.asked.load(Acquire)
+    }
+
+    /// Records a persistent descriptor slot that now holds a view of this texture.
+    pub(crate) fn shown_in(&self, slot: u32) {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        if !slots.contains(&slot) {
+            slots.push(slot);
+        }
+    }
+
+    /// Snapshot of persistent descriptor slots recorded for this texture.
+    pub(crate) fn shown(&self) -> Vec<u32> {
+        self.slots.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Replaces the tracked persistent descriptor slots (after pruning stale entries).
+    pub(crate) fn keep_shown(&self, live: Vec<u32>) {
+        *self.slots.lock().unwrap_or_else(|e| e.into_inner()) = live;
     }
 
     /// The texture a view for shaders is of, whose plane is `plane`.
@@ -609,7 +643,21 @@ impl Textures {
             }
         }
         super::slow::spent(super::slow::On::Pictures, began.elapsed());
-        Ok(Tex { resource, id, title: Shape { mips, ..title }, format: used, casts, flags, planes, twins, bytes: all, in_place: None, laid: 0 })
+        Ok(Tex {
+            resource,
+            id,
+            title: Shape { mips, ..title },
+            format: used,
+            casts,
+            flags,
+            planes,
+            twins,
+            bytes: all,
+            in_place: None,
+            laid: 0,
+            asked: AtomicU64::new(0),
+            slots: Mutex::default(),
+        })
     }
 
     /// Whether the title's processor reads the texture in place, and where: the title lays those out in plain rows (which begin on 256 bytes, as a
@@ -642,6 +690,11 @@ impl Textures {
         self.counts.again.fetch_add(1, Relaxed);
         self.released(object, t.id);
         None
+    }
+
+    /// Looks up a live texture by object address only if its unique `id` still matches.
+    pub(crate) fn known(&self, object: usize, id: u32) -> Option<Arc<Tex>> {
+        self.by_object.read().unwrap_or_else(|e| e.into_inner()).get(&object).filter(|t| t.id == id).cloned()
     }
 
     /// The same for whoever draws, computes or copies into it: made now if it is not there.

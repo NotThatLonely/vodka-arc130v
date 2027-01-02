@@ -504,7 +504,7 @@ impl Recorder {
         // SAFETY: a list with the views' heap; the engine's program has just used what the two slots show, in the layouts they need; buffers and
         // programs that live as long as the renderer.
         unsafe {
-            barrier(list, true);
+            self.overlap.clear();
             list.SetComputeRootSignature(&p.signature);
             list.SetComputeRoot32BitConstants(0, words.len() as u32, words.as_ptr().cast(), 0);
             list.SetComputeRootDescriptorTable(1, views.card(depth));
@@ -629,7 +629,7 @@ impl Recorder {
             let at = self.r.space.va(address);
             let Some(p) = self.passes().filter(|_| count != 0 && at != 0) else { return };
             let words = Given { level: SHARE * MEASURED_TIMES, count, ..Given::default() }.words();
-            barrier(list, true);
+            self.overlap.clear();
             list.SetComputeRootSignature(&p.signature);
             list.SetComputeRoot32BitConstants(0, words.len() as u32, words.as_ptr().cast(), 0);
             list.SetComputeRootUnorderedAccessView(3, p.cells.GetGPUVirtualAddress());
@@ -667,7 +667,7 @@ impl Recorder {
             let Some(p) = self.passes().filter(|_| u64::from(count) * 2 + 2 <= a.1) else { return };
             let words = Given { level: SHARE, count, size, camera: Some(camera), ..Given::default() }.words();
             self.mark(MARK | 0xff, || "light estimate: Answer".into());
-            barrier(list, true);
+            self.overlap.clear();
             list.SetComputeRootSignature(&p.answers.0);
             list.SetComputeRoot32BitConstants(0, words.len() as u32, words.as_ptr().cast(), 0);
             list.SetComputeRootUnorderedAccessView(1, p.cells.GetGPUVirtualAddress());
@@ -736,7 +736,7 @@ impl Recorder {
         r.views.own(slot, c.object, &c.shape, c.words.as_ref(), false);
         self.tracker.visit(&from, Range::whole(&from));
         self.tracker.memory();
-        self.tracker.emit(list);
+        self.overlap.emit(&mut self.tracker, list);
         let words = Given { level: SHARE, decode, ..Given::default() }.words();
         // SAFETY: an open list with the views' heap; the colours are at home, the target is one; buffers and programs that live as long as the renderer.
         unsafe {

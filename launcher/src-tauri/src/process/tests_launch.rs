@@ -621,10 +621,8 @@ fn int8_frame_generation_is_independent_of_the_unlocker_toggle() {
                 );
                 assert!(child_env(&child, "LARP_DLSS_INT8").is_some());
                 assert!(child_env(&child, "LARP_MFG_UNLOCKER").is_none());
-                assert_eq!(
-                    child_env(&child, "LARP_XESS_FG").is_some(),
-                    (generator, mult) == ("xess", "2x") && kind == Kind::Play
-                );
+                // A saved choice stays open to a live switch in F10.
+                assert!(child_env(&child, "LARP_XESS_FG").is_none());
             }
         }
     }

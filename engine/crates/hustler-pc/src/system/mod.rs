@@ -6,6 +6,7 @@ mod ending;
 mod files;
 mod heap_check;
 mod heap_watch;
+pub(crate) mod icon;
 mod imports;
 mod layouts;
 mod memory;
@@ -35,7 +36,7 @@ use windows::core::HRESULT;
 
 pub use alone::alone;
 pub use ending::{after_the_one_before, end};
-pub(crate) use ending::{gone, lost};
+pub(crate) use ending::{ends, gone, lost};
 pub(crate) use imports::Ours;
 pub(crate) use memory::{Allocate, Free, allocator};
 pub use movies::libraries;
@@ -139,8 +140,7 @@ pub unsafe fn install(hash: &str, base: usize, game: Game) -> Result<(), String>
     }
     let own = program::own().ok_or("this is not the game's own PC program")?;
     BASE.store(base, Relaxed);
-    let shared = crate::render::card_is_uma() && std::env::var("LARP_UMA_STREAM_CAP").is_ok_and(|value| value == "1");
-    let asked = streamed::Asked { target: game.stream_budget.or_else(|| small_card(crate::render::card_memory(), shared)), awaited: reads::into };
+    let asked = streamed::Asked { target: game.stream_budget.or_else(|| small_card(crate::render::card_memory())), awaited: reads::into };
     let store = game.unpacked.as_ref().and_then(|(folder, bytes)| {
         let store = store::Store::open(folder, *bytes);
         store.inspect_err(|why| tracing::warn!("files: textures are unpacked each time, for {} cannot be used: {why}", folder.display())).ok()
@@ -176,12 +176,8 @@ fn reading_threads() -> usize {
 }
 
 /// How much of the world the game should aim for with a card of so many bytes: for one with less than 10 GiB, a third of them.
-///
-/// A card that shares the PC's memory (`shared`, asked for with `LARP_UMA_STREAM_CAP=1`) counts as a small one at any size: its "memory" is what the player
-/// lets it take of the PC's, not memory of its own, and without a target the game keeps streaming until the PC pages (an Arc 130V with 12 to 13 GB of
-/// 15.6 GB shared grew to about 10 GB and then slowed to 1 fps or crashed). Off until a run on that PC shows it helps.
-fn small_card(bytes: u64, shared: bool) -> Option<u64> {
-    (bytes != 0 && (bytes < 10 << 30 || shared)).then_some(bytes / 3)
+fn small_card(bytes: u64) -> Option<u64> {
+    (bytes != 0 && bytes < 10 << 30).then_some(bytes / 3)
 }
 
 /// How the game's memory stands, for the log; nothing if it is not ours.

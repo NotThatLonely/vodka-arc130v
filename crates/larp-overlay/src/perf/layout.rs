@@ -83,6 +83,12 @@ impl<'a> Layout<'a> {
                 layout.push(9.0, ROW * 2.0, Block::Lows(lows));
             }
         }
+        if let Some(full) = full {
+            let times = [("Upscale time", full.upscale_ms), ("Frame generation time", full.generation_ms)];
+            for (i, (label, ms)) in times.into_iter().filter_map(|(label, ms)| Some((label, ms?))).enumerate() {
+                layout.line(if i == 0 { 9.0 } else { 1.0 }, label, format!("{ms:.1} ms"), false);
+            }
+        }
         if let Some(limit) = &view.limiter {
             let width = width - 2.0 * PAD;
             // The compact panel has no memory meters to explain a warning.
@@ -129,17 +135,26 @@ impl<'a> Layout<'a> {
         self.push(gap, ROW, Block::Meter { label, value, fraction, warn });
     }
 
+    fn watts(&mut self, label: &'static str, watts: Option<f32>) {
+        if let Some(watts) = watts {
+            self.meter(label, format!("{watts:.1} W"), None, false);
+        }
+    }
+
     fn resources(&mut self, full: &'a Full) {
         if let Some(gpu) = full.gpu_percent {
             self.meter("GPU", percent(gpu), Some(gpu / 100.0), false);
         }
+        self.watts("GPU power", full.gpu_watts);
         if let Some(Cpu { own, pc, busiest_thread }) = full.cpu {
             self.meter("CPU", percent(own), Some(own / 100.0), own >= 90.0);
+            self.watts("CPU power", full.cpu_watts);
             self.meter("Whole PC", percent(pc), Some(pc / 100.0), pc >= 90.0);
             if let Some(thread) = busiest_thread {
                 self.meter("Busiest thread", percent(thread), Some(thread / 100.0), thread >= 90.0);
             }
         }
+        self.watts("Whole chip power", full.chip_watts);
         let ram = (full.ram_total > 0).then(|| full.ram as f32 / full.ram_total as f32);
         self.meter("RAM", format!("{:.1} GB", gb(full.ram)), ram, ram.is_some_and(|f| f >= 1.0));
         if let Some(mb) = full.copied_mb {

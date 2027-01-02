@@ -25,7 +25,7 @@ use super::neural::{Picture, Present};
 use super::slow::{self, On};
 use super::submit::lock;
 use super::textures::{Tex, Textures};
-use super::{framegen, frames, neural, pictures, reflex, streamline, warp, xefg};
+use super::{framegen, frames, neural, pictures, reflex, streamline, took, warp, xefg};
 use crate::d3d::err;
 use crate::panels::Pane;
 use crate::system::{self, window};
@@ -111,6 +111,8 @@ struct State {
     /// DLSS 5.
     neural: Option<neural::Neural>,
     warp: warp::Warp,
+    /// The lists that take the time behind a present ([`took`]), once somebody looks at it.
+    behind: Option<Air>,
     /// The window is gone, and the run ends.
     lost: bool,
     shown: u64,
@@ -144,6 +146,7 @@ impl Screen {
             bare: None,
             interface: None,
             neural: None,
+            behind: None,
             warp: warp::Warp::default(),
             lost: false,
             shown: 0,
@@ -159,7 +162,7 @@ impl Screen {
     /// So many of them are at `first`, as the engine describes them. What draws them was given to the queue.
     pub(crate) unsafe fn show(&self, count: u32, first: *const Plane) {
         let mut s = lock(&self.0);
-        if s.lost || count == 0 || first.is_null() {
+        if s.lost || system::ends() || count == 0 || first.is_null() {
             return;
         }
         let began = Instant::now();
@@ -233,11 +236,22 @@ impl State {
         // (More than one over the picture never comes.)
         let over = planes.iter().enumerate().find(|&(i, _)| i != under).map(|(_, p)| texture(p).map(|(t, f)| (t, f, p.colours == BRIGHT))).transpose()?;
         let size = [picture.title.width as u32, picture.title.height];
+        let each = xefg::asked();
+        // (The player switched frame generation: a window has one swap chain, so the one there is goes first.)
+        if self.chain.as_ref().is_some_and(|c| !c.fits(each) && window::lives(c.window)) {
+            self.air.settle(&self.queue)?;
+            if let Some(old) = self.chain.take() {
+                let (window, began) = (old.window, Instant::now());
+                old.retire();
+                self.chain = Some(Chain::new(&self.device, &self.queue, window, size, format, each)?);
+                tracing::info!("PC renderer: the window has another swap chain after {} ms", began.elapsed().as_millis());
+            }
+        }
         let window = match &self.chain {
             Some(chain) => chain.window,
             None => {
                 let window = (self.window)(size).ok_or("there is no window")?;
-                self.chain = Some(Chain::new(&self.device, &self.queue, window, size, format)?);
+                self.chain = Some(Chain::new(&self.device, &self.queue, window, size, format, each)?);
                 window
             }
         };
@@ -250,6 +264,9 @@ impl State {
         if (chain.size, chain.format) != (size, format) {
             self.air.settle(&self.queue)?;
             chain.change(&self.device, size, format)?;
+        }
+        if let Some((generator, each)) = chain.generator.as_mut().zip(each) {
+            generator.shows(each);
         }
         let n = self.air.open(&self.device)?;
         let flight = &mut self.air.all[n];
@@ -277,6 +294,7 @@ impl State {
             BLANK.store(one_colour(&mapped(&bytes)?, at.RowPitch as usize, at.Width as usize), Relaxed);
         }
         let looks = self.looked.is_none() && frame.is_multiple_of(LOOKS) && !frames::world_drawn();
+        let between;
         // SAFETY: an open list of ours; the buffer, the pictures (kept with the list) and the panels' sheets live until it has run.
         let (looked, read, field) = unsafe {
             let under = Picture { texture: &picture.resource, size, format, bright: planes[under].colours == BRIGHT, white: chain.white };
@@ -352,6 +370,7 @@ impl State {
                 None
             };
             barrier(&list, buffer, now, Use::Shown);
+            between = (chain.generator.is_some() && xefg::each() > 1).then(|| took::begins(&self.device, &list, took::Work::Between)).flatten();
             (looked, read, turned.and_then(|(_, field)| field))
         };
         flight.pictures.push(picture);
@@ -366,7 +385,14 @@ impl State {
             self.shots.take(frame, shot);
         }
         framegen::present(number, left.as_ref(), bare.as_ref().map(|(bare, _)| bare), interface.as_ref().map(|(it, _)| it), field.as_ref(), size, BUFFERS);
-        let done = chain.present();
+        let (behind, device, queue) = (&mut self.behind, &self.device, &self.queue);
+        let done = chain.present(|| {
+            if let Some(place) = between
+                && let Err(why) = after(behind, device, queue, |list| took::ends(list, place))
+            {
+                note(&mut self.whys, why);
+            }
+        });
         streamline::presented();
         reflex::presented(number);
         done?;
@@ -681,6 +707,17 @@ impl Air {
     }
 }
 
+/// Hands over a list of its own behind what the present sent.
+fn after(air: &mut Option<Air>, device: &ID3D12Device, queue: &ID3D12CommandQueue, record: impl FnOnce(&ID3D12GraphicsCommandList7)) -> Result<(), String> {
+    if air.is_none() {
+        *air = Some(Air::new(device)?);
+    }
+    let air = air.as_mut().ok_or("no lists")?;
+    let n = air.open(device)?;
+    record(&air.all[n].list);
+    air.fly(n, queue)
+}
+
 // ---------------------------------------------------------------------------
 // The window's buffers
 // ---------------------------------------------------------------------------
@@ -698,10 +735,12 @@ struct Chain {
     white: f32,
     /// The chain is Intel's, which shows more pictures than are presented.
     generator: Option<xefg::Generator>,
+    /// Intel's was wanted once and could not be had. It is not tried again.
+    refused: bool,
 }
 
 impl Chain {
-    fn new(device: &ID3D12Device, queue: &ID3D12CommandQueue, window: usize, size: [u32; 2], format: DXGI_FORMAT) -> Result<Chain, String> {
+    fn new(device: &ID3D12Device, queue: &ID3D12CommandQueue, window: usize, size: [u32; 2], format: DXGI_FORMAT, each: Option<u32>) -> Result<Chain, String> {
         let hwnd = HWND(window as *mut _);
         // SAFETY: plain creations for a window of this process.
         let mut chain = unsafe {
@@ -727,7 +766,7 @@ impl Chain {
                 streamline::swap_chain_made(made.is_ok(), made.as_ref().err());
                 made.ok()
             };
-            let intels = xefg::chain(&factory, device, queue, hwnd, &desc).map(|(swap, generator)| (swap, Some(generator)));
+            let intels = each.and_then(|each| xefg::chain(&factory, device, queue, hwnd, &desc, each)).map(|(swap, generator)| (swap, Some(generator)));
             let (swap, generator) = match intels.or_else(|| Some((through()?, None))) {
                 Some(made) => made,
                 None => {
@@ -741,7 +780,8 @@ impl Chain {
             }
             let desc = D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: BUFFERS, ..Default::default() };
             let views = device.CreateDescriptorHeap(&desc).map_err(err("views of a window's buffers"))?;
-            Chain { swap, window, size, format, tears, views, targets: Vec::new(), white: 0.0, generator }
+            let refused = each.is_some() && generator.is_none();
+            Chain { swap, window, size, format, tears, views, targets: Vec::new(), white: 0.0, generator, refused }
         };
         chain.take(device)?;
         window::shows(size);
@@ -753,6 +793,25 @@ impl Chain {
             if chain.past_refresh() { ", not held by the screen's refresh" } else { "" }
         );
         Ok(chain)
+    }
+
+    /// Whether it can show `each` pictures to one of the engine's; none: only the engine's.
+    fn fits(&self, each: Option<u32>) -> bool {
+        match (&self.generator, each) {
+            (Some(generator), Some(each)) => generator.reaches(each),
+            (Some(_), None) => false,
+            (None, Some(_)) => self.refused || streamline::proxied(),
+            (None, None) => true,
+        }
+    }
+
+    /// The window is free for another one. (The card is through with every present.)
+    fn retire(self) {
+        let Chain { swap, targets, generator, .. } = self;
+        drop((targets, swap));
+        if let Some(generator) = generator {
+            generator.retire();
+        }
     }
 
     /// The buffers as they are now.
@@ -794,14 +853,19 @@ impl Chain {
         self.tears && !window::larger_than_screen(self.size)
     }
 
-    fn present(&mut self) -> Result<(), String> {
+    /// `behind` is done right behind it.
+    fn present(&mut self, behind: impl FnOnce()) -> Result<(), String> {
         let (interval, how) = match (wants_refresh(), self.past_refresh()) {
             (true, _) => (1, DXGI_PRESENT(0)),
             (false, true) => (0, DXGI_PRESENT_ALLOW_TEARING),
             (false, false) => (0, DXGI_PRESENT(0)),
         };
         // SAFETY: the window's own buffers, which nothing draws into now but what was sent.
-        let present = || unsafe { self.swap.Present(interval, how) };
+        let present = || {
+            let done = unsafe { self.swap.Present(interval, how) };
+            behind();
+            done
+        };
         let done = match &mut self.generator {
             Some(generator) => generator.present(present),
             None => present(),

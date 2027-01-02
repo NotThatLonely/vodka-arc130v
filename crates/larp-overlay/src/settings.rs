@@ -4,20 +4,26 @@
 use crate::canvas::Picture;
 use crate::geometry::{Point, Size};
 use crate::theme::Theme;
-use crate::{KeyHint, Limiter, Vram};
+use crate::{Limiter, Vram};
 
 pub use crate::pad::PadLook;
+pub use look::Art;
 
 mod draw;
 mod layout;
+mod look;
 #[cfg(test)]
 mod tests;
 
-/// The panel's size; it is always the same.
-pub const SIZE: Size = Size::new(1060.0, 630.0);
+/// The least the panel is made for. It covers the whole picture, and is larger where that has another shape.
+pub const SIZE: Size = Size::new(1280.0, 720.0);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsView {
+    /// The whole picture, in design units.
+    pub size: Size,
+    /// The pad in the player's hands: its buttons are shown in place of keys.
+    pub pad: Option<PadLook>,
     pub version: String,
     pub tabs: Vec<String>,
     pub tab: usize,
@@ -32,9 +38,21 @@ pub struct SettingsView {
     pub info: Info,
     /// What just happened: "Upscaling mode: Balanced".
     pub status: Option<Status>,
-    pub hints: Vec<KeyHint>,
+    pub hints: Vec<Hint>,
     /// What the pointer is on, to light it.
     pub hover: Option<Target>,
+}
+
+/// What a key or a button does, in the lower right corner; a click on it does the same.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hint {
+    pub action: String,
+    pub key: String,
+    /// The same on a pad, numbered as [`crate::pad`] has them.
+    pub button: Option<u8>,
+    pub does: Option<Target>,
+    /// There is something to do.
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -90,8 +108,6 @@ pub struct Info {
     pub about: String,
     /// "Applies" "Now", "Default" "On".
     pub facts: Vec<(String, String)>,
-    /// Offers "Reset to default".
-    pub reset: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,12 +137,9 @@ pub enum Target {
 }
 
 impl SettingsView {
+    /// The panel covers what is behind it. Of the theme only the mark has its colours: the rest looks as the game's own settings.
     pub fn draw(&self, theme: &Theme, scale: f32) -> Picture {
-        self.draw_with_opacity(theme, scale, 100)
-    }
-
-    pub fn draw_with_opacity(&self, theme: &Theme, scale: f32, opacity: u32) -> Picture {
-        draw::panel(self, theme, scale, opacity)
+        draw::panel(self, theme, scale)
     }
 
     /// What is at `at`, in design units from the panel's top left corner.
@@ -139,7 +152,8 @@ impl SettingsView {
     pub fn slider_fraction(&self, row: usize, at: Point) -> f32 {
         match self.rows.get(row) {
             Some(Row::Setting(setting)) if matches!(setting.control, Control::Slider { .. }) => {
-                crate::widgets::slider_fraction(layout::control_rect(&setting.control, at.y), at.x)
+                let right = layout::Places::of(self.size).list.right();
+                layout::slider_fraction(layout::control_rect(&setting.control, right, at.y), at.x)
             }
             _ => 0.0,
         }

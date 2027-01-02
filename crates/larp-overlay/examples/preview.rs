@@ -3,8 +3,8 @@
 //! A theme may also be a full launcher theme string. The same scale applies to every view.
 
 use larp_overlay::perf::{Cpu, FrameGeneration, FrameWarp, Full, Lows, Pipelines};
-use larp_overlay::settings::{Control, Info, Row, Setting, Status, Tag};
-use larp_overlay::{KeyHint, Limiter, Notice, PerfView, Picture, Pool, SettingsView, Theme, Vram};
+use larp_overlay::settings::{Control, Hint, Info, PadLook, Row, Setting, Status, Tag};
+use larp_overlay::{KeyHint, Limiter, Notice, PerfView, Picture, Pool, SettingsView, Size, Theme, Vram};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -154,7 +154,6 @@ fn blocked_frame_generation() -> SettingsView {
                 launcher. FSR and XeSS give 2x on NVIDIA and AMD GPUs. XeSS applies after a restart.".into(),
         facts: [("Applies", "After a restart"), ("Generating now", "Off"), ("Ready now", "FSR"), ("Default", "Auto (FSR)")]
             .map(|(name, value)| (name.into(), value.into())).into(),
-        reset: true,
     };
     view.status = Some(Status { text: "Frame generation is not running.".into(), problem: true });
     view
@@ -162,6 +161,10 @@ fn blocked_frame_generation() -> SettingsView {
 
 fn hint(keys: &[&str], action: &str) -> KeyHint {
     KeyHint { keys: keys.iter().map(|key| key.to_string()).collect(), action: action.into() }
+}
+
+fn offer(action: &str, key: &str, button: u8, on: bool) -> Hint {
+    Hint { action: action.into(), key: key.into(), button: Some(button), does: None, on }
 }
 
 fn limiter() -> Limiter {
@@ -216,6 +219,11 @@ fn full() -> Full {
         ram_total: mb(32768),
         vram: Some(Vram { used: pools.iter().map(|p| p.bytes).sum(), target: None, budget: mb(7373), pools }),
         pipelines: Pipelines { ready: 18_204, ..Default::default() },
+        gpu_watts: Some(14.2),
+        cpu_watts: Some(8.3),
+        chip_watts: Some(28.0),
+        upscale_ms: Some(1.6),
+        generation_ms: Some(7.4),
         ..Default::default()
     }
 }
@@ -364,9 +372,10 @@ fn settings(tab: usize) -> SettingsView {
         notice: None,
         about: about.into(),
         facts: vec![("Applies".into(), applies.into()), ("Default".into(), default.into())],
-        reset: false,
     };
     SettingsView {
+        size: Size::new(1280.0, 800.0),
+        pad: (tab % 2 == 0).then_some(PadLook::Xbox),
         version: VERSION.into(),
         tabs: TABS.map(String::from).into(),
         tab,
@@ -378,10 +387,7 @@ fn settings(tab: usize) -> SettingsView {
         scroll: 0.0,
         info,
         status: None,
-        hints: vec![
-            hint(&["↑", "↓"], "Move"), hint(&["←", "→"], "Change"),
-            hint(&["Tab"], "Next tab"), hint(&["F10"], "Hide"),
-        ],
+        hints: vec![offer("Restore default", "Del", 2, false), offer("Back", "Esc", 1, true)],
         hover: None,
     }
 }

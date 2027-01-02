@@ -30,11 +30,23 @@ include!(concat!(env!("OUT_DIR"), "/shipped_shaders.rs"));
 
 pub(crate) const SHADOW_OD: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
 
-// The arc-0.9.1 pack: v0.9.1 with the Arc-guarded ray query replacements.
+pub(crate) const WAVE16_SHADERS: &[&str] = &[
+    "wave16/02737aba304c298a.compute.dxil",
+    "wave16/0873f80dd84a3c5c.compute.dxil",
+    "wave16/3592426e3e9142d8.compute.dxil",
+    "wave16/36f04a4ed0ad1d9b.compute.dxil",
+    "wave16/6d7fe7745ab9c6d8.compute.dxil",
+    "wave16/940c2635dc1312f4.compute.dxil",
+    "wave16/b58eb3ca6ee46427.compute.dxil",
+    "wave16/f22a76fcb967ee59.compute.dxil",
+    "wave16/f607780aa8e502d0.compute.dxil",
+];
+
 // Pin one digest over the sorted release manifest (name, NUL, binary SHA-256), including
-// the guarded variant. Regenerate with bundled_shader_fingerprint when shipping changed
-// replacements. Launcher-only builds never read Cargo's DXC outputs.
-const SHADER_PACK_SHA256: &str = "a757e0a7f1b1db010ad912fd6edc4c9a1669c747a05c18116e03e26498c04bab";
+// the guarded nvidia-od variant and Intel Arc wave16 RT/GI sidecars. Regenerate with
+// bundled_shader_fingerprint when shipping changed replacements. Launcher-only builds never
+// read Cargo's DXC outputs.
+const SHADER_PACK_SHA256: &str = "437c6dbeed15174349ed002b5f85354f026db4ffe4c500f76420401a4f64b7a9";
 
 fn shader_fingerprint(dir: &Path, names: &[&str]) -> Result<String> {
     shader_fingerprint_with(dir, names, |_| None)
@@ -81,6 +93,7 @@ fn shader_fingerprint_with<'a>(
 fn bundled_names() -> Vec<&'static str> {
     let mut names = RELEASE_SHADERS.to_vec();
     names.push(SHADOW_OD);
+    names.extend_from_slice(WAVE16_SHADERS);
     names.sort_unstable();
     names
 }
@@ -276,6 +289,15 @@ fn only_bundled_members(dir: &Path) -> bool {
                 file.is_ok_and(|file| {
                     file.path() == dir.join(SHADOW_OD)
                         && unlinked_metadata(&file.path()).is_some_and(|m| m.is_file())
+                })
+            });
+        }
+        if meta.is_dir() && entry.file_name() == "wave16" {
+            let Ok(mut variants) = fs::read_dir(path) else { return false };
+            return variants.all(|file| {
+                file.is_ok_and(|file| {
+                    unlinked_metadata(&file.path()).is_some_and(|m| m.is_file())
+                        && WAVE16_SHADERS.iter().any(|&w| file.path() == dir.join(w))
                 })
             });
         }
@@ -884,10 +906,11 @@ mod shared_tests {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("shader-replace");
         fs::create_dir_all(dir.join("nvidia-od")).unwrap();
+        fs::create_dir_all(dir.join("wave16")).unwrap();
         let mut config = Config::default();
         config.paths.shader_replace.clear();
         let mut skipped = Vec::new();
-        for name in RELEASE_SHADERS.iter().copied().chain([SHADOW_OD]) {
+        for name in bundled_names() {
             if matches!(name.rsplit('.').next(), Some("dxil" | "views" | "interface")) {
                 fs::copy(source.join(name), dir.join(name)).unwrap();
             } else {
@@ -927,6 +950,7 @@ mod shared_tests {
     /// its fingerprint (standing in for the release digest).
     fn fixture_pack(dir: &Path) -> String {
         fs::create_dir_all(dir.join("nvidia-od")).unwrap();
+        fs::create_dir_all(dir.join("wave16")).unwrap();
         for name in bundled_names() {
             let fixture = format!("fixture {name}");
             fs::write(dir.join(name), embedded(name).unwrap_or(fixture.as_bytes())).unwrap();
@@ -1287,9 +1311,10 @@ mod shared_tests {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("shader-replace");
         fs::create_dir_all(dir.join("nvidia-od")).unwrap();
+        fs::create_dir_all(dir.join("wave16")).unwrap();
         let mut config = Config::default();
         config.paths.shader_replace.clear();
-        for name in RELEASE_SHADERS.iter().copied().chain([SHADOW_OD]) {
+        for name in bundled_names() {
             fs::write(dir.join(name), b"fixture").unwrap();
         }
         let check = check_shader_replace(&config, temp.path());

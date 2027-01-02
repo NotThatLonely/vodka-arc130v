@@ -84,6 +84,8 @@ pub(super) struct Card {
     pub(super) device: ID3D12Device,
     pub(super) graphics: ID3D12CommandQueue,
     pub(super) memory: u64,
+    /// It is part of the processor.
+    pub(super) within: bool,
     /// (Kept, so that the samplers keep their places.)
     _samplers: Vec<ID3D12RootSignature>,
 }
@@ -156,32 +158,7 @@ fn said(name: &str) -> Option<bool> {
 
 /// What this process has of the card's own memory, and how much of it Windows gives it (beyond that, some of it is put away elsewhere).
 pub(super) fn memory_used() -> Option<[u64; 2]> {
-    let [used, room] = memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)?;
-    Some([used, room.min(shared_cap())])
-}
-
-/// The most of the PC's memory an integrated Intel card is allowed to count as its room, in bytes: 7.9 GiB unless `LARP_UMA_VRAM_CAP_MB` says another
-/// size (`0`: no cap). Windows gives such a card a budget of what the player lets it share (12 to 13 GB of 15.6 GB on the Arc 130V), and the reclaim
-/// that waits for the budget to run short (`short`, kept memory going back at once, textures placed beside the card) then comes only when the PC pages.
-/// Counting less room makes the same lossless reclaim start earlier. It frees memory that is only kept; it refuses nothing, and what the game needs
-/// is still given.
-pub(super) fn shared_cap() -> u64 {
-    static CAP: OnceLock<u64> = OnceLock::new();
-    *CAP.get_or_init(|| {
-        let asked = std::env::var("LARP_UMA_VRAM_CAP_MB").ok().and_then(|text| text.trim().parse::<u64>().ok());
-        let uma_intel = get().is_some_and(|card| intel() && is_uma(&card.device));
-        match asked {
-            Some(0) => u64::MAX,
-            Some(mb) => mb.max(2048) << 20,
-            _ if uma_intel => 7900 << 20,
-            _ => u64::MAX,
-        }
-    })
-}
-
-/// What Windows gives the card, or the cap if that is less.
-pub(super) fn capped(room: u64) -> u64 {
-    room.min(shared_cap())
+    memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)
 }
 
 /// How long each of the card's engines has worked for this process so far, in tenths of a microsecond, as Windows counts it for any card.
@@ -211,12 +188,12 @@ fn worked_on(card: windows::Win32::Foundation::LUID) -> Option<Vec<u64>> {
     }
 }
 
-/// Minimum and maximum of what Windows gives us that is left free before the card's memory is short.
+/// Minimum and maximum VRAM headroom before memory is treated as short.
 const SHORT: u64 = 768 << 20;
 const SHORT_MAX: u64 = 1280 << 20;
 static IS_SHORT: AtomicBool = AtomicBool::new(false);
 
-/// What must be left free of `room` before the card's memory is not short: an eighth of it, at least 768 MiB and at most 1280 MiB.
+/// Headroom threshold below `room`: 1/8 of the card's budget clamped to `[768 MiB, 1280 MiB]`.
 pub(super) fn short_margin(room: u64) -> u64 {
     (room / 8).clamp(SHORT, SHORT_MAX)
 }
@@ -423,7 +400,7 @@ pub(super) fn make() -> Result<(), String> {
         let within = unsafe { asked::<D3D12_FEATURE_DATA_ARCHITECTURE>(&device, D3D12_FEATURE_ARCHITECTURE) }.UMA.as_bool();
         let memory = said.DedicatedVideoMemory as u64 + if within { said.SharedSystemMemory as u64 } else { 0 };
         tracing::info!("PC renderer: the card: {name}, {} MiB, driver {}; {can:x?}", memory >> 20, version.join("."));
-        let _ = CARD.set(Card { device, graphics, memory, _samplers: samplers });
+        let _ = CARD.set(Card { device, graphics, memory, within, _samplers: samplers });
         return Ok(());
     }
     Err(if refused.is_empty() { "this PC has no graphics card".into() } else { refused.join("; ") })

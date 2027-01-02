@@ -1020,8 +1020,15 @@ const MAP_UPDATE_STALE_US: u64 = 250_000;
 /// Map drag: Darner's default 2.5, at which the map follows the cursor 1:1.
 const MAP_DRAG_SENS: f32 = 2.5;
 
-const UI_SCREENS_LOOP: usize = 0x022b_f310;
-const UI_SCREENS_LOOP_PROLOGUE: [u8; 7] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20];
+/// Where the menus are handed the buttons of a frame, paused or not and under their lock: the call, and what it calls.
+const UI_UPDATE_SITE: usize = 0x00ca_b381;
+const UI_UPDATE_TARGET: usize = 0x00ca_c070;
+/// What holds the screens of a menu: its table, what hears its events, and its end.
+const UI_SCREENS_VTABLE: usize = 0x0619_e180;
+const UI_SCREENS_EVENT: usize = 0x0583_f9b0;
+const UI_SCREENS_EVENT_PROLOGUE: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53];
+const UI_SCREENS_END: usize = 0x022b_d6c0;
+const UI_SCREENS_END_PROLOGUE: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28];
 const FWUI_GET_BOUNDS: usize = 0x0108_abf0;
 const FWUI_GET_BOUNDS_PROLOGUE: [u8; 8] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x40, 0x48];
 const FWUI_IS_FOCUSABLE_1: usize = 0x0232_f250;
@@ -1030,6 +1037,9 @@ const FWUI_IS_FOCUSABLE_2: usize = 0x02a2_95f0;
 const FWUI_IS_FOCUSABLE_2_PROLOGUE: [u8; 8] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x48, 0x8d];
 const FWUI_DYN_LIST_WIDGET: usize = 0x008e_84e0;
 const FWUI_DYN_LIST_WIDGET_PROLOGUE: [u8; 8] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x48, 0x8d];
+const FWUI_ROW_BY_ID0: usize = 0x02a2_d270;
+const FWUI_IS_ROW: usize = 0x00c8_0b90;
+const FWUI_IS_ROW_PROLOGUE: [u8; 8] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48];
 const FWUI_LIST_ITEM_ID0: usize = 0x02a2_bc50;
 const FWUI_LIST_ITEM_ID0_PROLOGUE: [u8; 8] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x89, 0xd6];
 const FWUI_CTRL_PROCESS_FOCUS: usize = 0x0232_e580;
@@ -1560,6 +1570,11 @@ unsafe fn hovered_list_item(
         let dyn_list: unsafe extern "C" fn(u64) -> u64 = std::mem::transmute(base + FWUI_DYN_LIST_WIDGET);
         let item_id0: unsafe extern "C" fn(u64, i32) -> i32 = std::mem::transmute(base + FWUI_LIST_ITEM_ID0);
         let is_list = dyn_list(root) != 0;
+        // (A menu's plain list of rows is another class, that finds a row by the same number; so do the boxes in its rows.)
+        let is_rows = depth == 0
+            && !is_list
+            && (((root as *const u64).read_unaligned() + 0x300) as *const u64).read_unaligned() == (base + FWUI_ROW_BY_ID0) as u64;
+        let is_row: unsafe extern "C" fn(u64) -> u8 = std::mem::transmute(base + FWUI_IS_ROW);
         // Only filter out non-highlight rows (Settings headers/separators) when the
         // list actually uses the selectable highlight child vtable; other lists keep
         // normal fallback hover behavior.
@@ -1579,8 +1594,7 @@ unsafe fn hovered_list_item(
             {
                 best = Some((id, area));
             }
-            if is_list
-                && (!filter_highlight || row_has_highlight(base, child))
+            if (is_list && (!filter_highlight || row_has_highlight(base, child)) || is_rows && is_row(child) != 0)
                 && let Some(bounds) = widget_bounds(base, child)
                 && rect_inside(bounds, clip)
                 && let Some(area) = rect_area_at(bounds, px, py)
@@ -1617,6 +1631,7 @@ unsafe fn walk_focus(
         if depth > 6 || !focus_input_active(node) {
             return;
         }
+        // (It asks a widget, as the title's own search at `0x14232ed00`.)
         let focusable: unsafe extern "C" fn(u64) -> u8 = std::mem::transmute(focusable);
         let count = ((node + count_at) as *const u16).read_unaligned() as usize;
         let children = ((node + children_at) as *const u64).read_unaligned();
@@ -1634,7 +1649,7 @@ unsafe fn walk_focus(
                 if sub > 0 {
                     walk_focus(base, mgr, root, child, px, py, depth + 1, best);
                 }
-                if focusable(child) == 0 {
+                if focusable(w) == 0 {
                     continue;
                 }
                 if ((child + list_at) as *const u32).read_unaligned() != 0 {
@@ -1650,7 +1665,6 @@ unsafe fn walk_focus(
                 }
             }
         } else if ((node + list_at) as *const u32).read_unaligned() != 0
-            && focusable(node) != 0
             && let Some(w) = widget_from_holder(((node + 0x30) as *const u64).read_unaligned())
             && let Some((id0, area)) = hovered_list_item(base, w, px, py, 0, widget_bounds(base, w))
         {
@@ -1659,19 +1673,53 @@ unsafe fn walk_focus(
     }
 }
 
-/// The title's screens take their focus (`0x1422bf310`, `ecx` the count,
-/// `rdx` the screens): first, what the cursor moved onto is selected.
-unsafe extern "C" fn ui_screens_before(regs: *mut Regs) {
+/// The menus there are: what holds the screens of each.
+static MENUS: [AtomicU64; 32] = [const { AtomicU64::new(0) }; 32];
+
+unsafe extern "C" fn ui_screens_event(regs: *mut Regs) {
+    // SAFETY: `callhook`'s saved registers; the title's own object, of which the first word is its table.
+    let (it, table) = unsafe { ((*regs).rcx, ((*regs).rcx as *const u64).read_unaligned()) };
+    let known = MENUS.iter().any(|one| one.load(Ordering::Acquire) == it);
+    if !known && table == (BASE.load(Ordering::Acquire) + UI_SCREENS_VTABLE) as u64 {
+        // (With no place left the mouse does not point in that menu.)
+        let _ = MENUS.iter().any(|one| one.compare_exchange(0, it, Ordering::AcqRel, Ordering::Relaxed).is_ok());
+    }
+}
+
+unsafe extern "C" fn ui_screens_end(regs: *mut Regs) {
+    // SAFETY: `callhook`'s saved registers.
+    let it = unsafe { (*regs).rcx };
+    MENUS.iter().for_each(|one| _ = one.compare_exchange(it, 0, Ordering::AcqRel, Ordering::Relaxed));
+}
+
+/// The screens a menu shows now: those of the group on top.
+unsafe fn shown_screens(menu: u64) -> Vec<u64> {
+    // SAFETY: by contract a menu that lives, under the menus' lock; pointers checked as read.
+    unsafe {
+        let (count, groups) = (((menu + 0x5c) as *const u32).read_unaligned(), ((menu + 0x60) as *const u64).read_unaligned());
+        if !(1..=64).contains(&count) || !ptr_ok(groups) {
+            return Vec::new();
+        }
+        let top = ((groups + u64::from(count - 1) * 8) as *const u64).read_unaligned();
+        if !ptr_ok(top) {
+            return Vec::new();
+        }
+        let (count, screens) = (((top + 0x2c) as *const u32).read_unaligned(), ((top + 0x30) as *const u64).read_unaligned());
+        if !(1..=64).contains(&count) || !ptr_ok(screens) {
+            return Vec::new();
+        }
+        (0..u64::from(count)).map(|i| ((screens + i * 8) as *const u64).read_unaligned()).collect()
+    }
+}
+
+/// The title's menus are at their frame: first, what the cursor moved onto is selected.
+unsafe extern "C" fn ui_update_before(_: *mut Regs) {
     if ui_mode() != UiMode::Menu {
         return;
     }
     let Some([nx, ny]) = mm::take_hover_if_moved() else { return };
     let base = BASE.load(Ordering::Acquire);
-    // SAFETY: `callhook`'s saved registers.
-    let regs = unsafe { &*regs };
-    let count = regs.rcx as u32 as usize;
-    let screens = regs.rdx;
-    if base == 0 || !(1..=64).contains(&count) || !ptr_ok(screens) {
+    if base == 0 {
         return;
     }
     let _ = std::panic::catch_unwind(|| {
@@ -1679,8 +1727,8 @@ unsafe extern "C" fn ui_screens_before(regs: *mut Regs) {
         // function called had its prologue checked at install.
         unsafe {
             let mut best = None;
-            for i in 0..count {
-                let wrapper = ((screens + (i * 8) as u64) as *const u64).read_unaligned();
+            let all = MENUS.iter().map(|one| one.load(Ordering::Acquire)).filter(|&one| one != 0);
+            for wrapper in all.flat_map(|menu| shown_screens(menu)) {
                 if !ptr_ok(wrapper) {
                     continue;
                 }
@@ -1804,6 +1852,7 @@ unsafe fn install_menus(base: usize) {
         && same(FWUI_IS_FOCUSABLE_2, &FWUI_IS_FOCUSABLE_2_PROLOGUE)
         && same(FWUI_DYN_LIST_WIDGET, &FWUI_DYN_LIST_WIDGET_PROLOGUE)
         && same(FWUI_LIST_ITEM_ID0, &FWUI_LIST_ITEM_ID0_PROLOGUE)
+        && same(FWUI_IS_ROW, &FWUI_IS_ROW_PROLOGUE)
         && same(FWUI_CTRL_PROCESS_FOCUS, &FWUI_CTRL_PROCESS_FOCUS_PROLOGUE)
         && same(FWUI_CTRL_SET_TARGET, &FWUI_CTRL_SET_TARGET_PROLOGUE)
         && same(FWUI_MGR_PROCESS_FOCUS, &FWUI_MGR_PROCESS_FOCUS_PROLOGUE)
@@ -1811,7 +1860,13 @@ unsafe fn install_menus(base: usize) {
     if !fwui {
         tracing::warn!("menu mouse: no hover-to-select (the menus' code is not as expected)");
     } else {
-        match unsafe { callhook::hook_entry(base + UI_SCREENS_LOOP, &UI_SCREENS_LOOP_PROLOGUE, ui_screens_before) } {
+        // (The end before the event: no menu is known whose end is not heard.)
+        let hooked = unsafe {
+            callhook::hook_entry(base + UI_SCREENS_END, &UI_SCREENS_END_PROLOGUE, ui_screens_end)
+                .and_then(|()| callhook::hook_entry(base + UI_SCREENS_EVENT, &UI_SCREENS_EVENT_PROLOGUE, ui_screens_event))
+                .and_then(|()| callhook::redirect_call(base + UI_UPDATE_SITE, base + UI_UPDATE_TARGET, ui_update_before))
+        };
+        match hooked {
             Ok(()) => tracing::info!("menu mouse: hover-to-select on the title's menus hooked"),
             Err(e) => tracing::warn!("menu mouse: no hover-to-select ({e})"),
         }

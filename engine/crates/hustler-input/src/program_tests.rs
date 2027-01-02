@@ -35,12 +35,14 @@ const REPLACED: [(usize, usize); 10] = [
 ];
 
 /// What the rest of this crate changes in the program, and how many bytes at most.
-const CHANGED_TOO: [(usize, usize, &str); 14] = [
+const CHANGED_TOO: [(usize, usize, &str); 16] = [
     (0x7C_5EE1, 5, "the camera's turn back to the middle in a vehicle"),
     (0xD1_AB6A, 5, "the notch in a PlayStation pad's trigger in vehicles"),
     (0xE4_E3D0, 8, "the camera by the mouse"),
     (0x223_2FF0, 6, "the actions no pad has a button for"),
-    (0x22B_F310, 7, "the mouse on the menus"),
+    (0xCA_B381, 5, "the mouse on the menus"),
+    (0x22B_D6C0, 6, "the end of a menu"),
+    (0x583_F9B0, 8, "what a menu is told"),
     (0x232_2A20, 5, "the map's end of its input"),
     (0x232_2DC0, 6, "the map's end"),
     (0x232_2EA0, 8, "the mouse on the map"),

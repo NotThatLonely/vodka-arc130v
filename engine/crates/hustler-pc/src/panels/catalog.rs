@@ -251,9 +251,9 @@ const OVERLAYS: Group = options("Overlays", &[
     row("panel_position", "Performance overlay position",
         "Choose where on the screen the performance overlay appears."),
     row("menu_scale", "Settings menu size",
-        "Resize the settings menu and its text. The menu stays centered.").slider(),
+        "Size of the text and controls in this menu. The menu always covers the screen.").slider(),
     row("overlay_opacity", "Overlay opacity",
-        "Lower values show more of the game behind the performance overlay and settings. Text stays solid.").slider(),
+        "Lower values show more of the game behind the performance overlay. Text stays solid.").slider(),
 ]);
 
 const RENDERING: Group = options("Rendering", &[

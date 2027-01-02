@@ -2,7 +2,15 @@
 
 ## Unreleased
 
-- **Quality preset "Handheld"**, left of Max FPS: Max FPS with simpler shadows, lighting, water and hair. Another preset gives the options it lowers back. On an Arc B390 it was no faster than Max FPS in busy streets. (PengVIn)
+- **Vodka-ArcG3 Settings and Quit Game in the pause menu.** Vodka-ArcG3 Settings opens all settings of F10, Quit Game asks first and then closes the game; the question stays on the screen until the game is gone. Both are in the game's language. (PengVIn)
+- **F10 and Vodka-ArcG3 Settings look like the game's own settings.** They cover the whole screen, with the palms of the game's own questions behind them, and the keys or buttons shown follow what you play with. **Overlay opacity** and the launcher's theme no longer change this menu, apart from the logo. (Idea: PengVIn)
+- **Overlay, full: how long upscaling and frame generation take.** Two new lines show the milliseconds the graphics card needs for each (frame generation: XeSS only). "Real frame time" is now just "Frame time", as no other one is shown: it is that of the game's own frames, without the generated ones.
+- **Overlay, full: power in watts.** "GPU power" and "CPU power" stand below how busy each is, and "Whole chip power" is what a handheld's TDP setting limits. Only what Windows can measure is shown: no GPU power for a separate graphics card. Tried on an Arc B390 only; an AMD processor may show fewer of the three.
+- **VODKA's icon on the game's window**, in the taskbar and with Alt+Tab.
+- **The mouse selects rows in the pause menu** and the game's settings by pointing at them.
+- **XeSS frame generation without a restart:** switch it off or between 2x and 6x in F10 while playing. The picture stands still for about a second at most, longer the first time on a new driver. Another frame generation type still needs a restart.
+- **Quality preset "Potato"**, left of Max FPS: the lowest of all, for steady FPS above all. XeSS, DLSS or FSR at Ultra Performance, 20% draw distance, and simpler shadows, lighting, water and hair. Another preset gives back what it lowers. On an Arc B390 the first two give about 6 fps more than Max FPS on a busy road (30 to 36), the simpler details none. The picture is blurrier, leaves and thin wires most of all, and distant signs, trees and buildings lose detail or go early. (Details: PengVIn)
+- **About 1 fps more on Intel Arc**, without a change to the picture: 31 of the game's compute shaders now come from EngineHook's translator, and the structures for ray tracing are built side by side. On an Arc B390 1.4 ms a frame less by day and 1.0 at night on two busy roads, and some 0.4 ms from the second. The shaders are prepared anew once. NVIDIA and AMD stay as they were. (EngineHook, NotThatLonely)
 - **Frame rate limit: any whole number from 20 to 240**, in the launcher and F10, instead of a few fixed values.
 - Five more graphics options in the launcher and F10: ambient light, hair, sky light, ground shadows and fog detail.
 - **Ray tracing can be turned off by part** in the launcher: reflections, lighting and shadows each have a switch. On an Arc B390 lighting off gave 1.7 fps by day and 0.6 at night in a busy street, most of what ray tracing off gives; the other two gave none. (PengVIn)

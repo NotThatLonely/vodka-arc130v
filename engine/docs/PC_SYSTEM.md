@@ -97,6 +97,7 @@ given one change at a time: while a former one still waits, the next one does to
 | `rain_range` | the ground's fog jumped in the rain |
 | `first_person`, `view_angle`, `crowds`, `effects` | what the player's settings ask for |
 | `weather`, `rain` | only when asked for |
+| `pause_menu` | two rows of ours in the pause menu, "Vodka-ArcG3 Settings" and "Quit Game" (PC_RENDER.md, "Panels") |
 | `fast_simulation` | only when asked for (`fast_simulation`, `LARP_FAST_SIMULATION=1`): distant and hidden people, traffic, objects and sound are updated less often. By PengVIn, by way of Anachronic. The last of all changes: it compares whole functions first, and leaves alone what somebody else changed |
 
 ## The census

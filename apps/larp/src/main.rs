@@ -54,7 +54,7 @@ enum Command {
         /// The title's budget for streamed textures and geometry, in MB.
         #[arg(long, value_name = "MB")]
         stream_budget: Option<u64>,
-        /// The most of the card's memory the engine lets itself have, in MB (the launcher's "VRAM limit"; `LARP_UMA_VRAM_CAP_MB`).
+        /// Taken for the launcher's sake; the engine goes by the system's budget.
         #[arg(long, value_name = "MB")]
         card_budget: Option<u64>,
         /// Arguments for the title, after `--`.
@@ -127,11 +127,14 @@ fn act(command: Command) -> Result<i32, String> {
         Command::Run { exe, execute, console, stream_budget, card_budget, title_args } => {
             let game = game::Game::of(exe.parent().unwrap_or(&exe))?;
             game.pack()?;
+            if card_budget.is_some() {
+                eprintln!("vodka: this engine has no budget of its own for the card's memory; --card-budget is passed over");
+            }
             if !execute {
                 println!("everything is there; --execute starts the title");
                 return Ok(0);
             }
-            game.play(console, stream_budget, card_budget, &title_args)
+            game.play(console, stream_budget, &title_args)
         }
         Command::Config => {
             for (name, value) in ["LARP_GAME_DIR", "LARP_CACHE_DIR", "LARP_DATA_DIR"].map(|n| (n, std::env::var_os(n))) {

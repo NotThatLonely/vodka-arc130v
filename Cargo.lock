@@ -186,6 +186,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "enginehook-decompiler"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "zlib-rs",
+]
+
+[[package]]
+name = "enginehook-shader-tuning"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "enginehook-decompiler",
+]
+
+[[package]]
 name = "fast-bcpack"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -245,6 +261,8 @@ name = "hustler-pack"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "enginehook-decompiler",
+ "enginehook-shader-tuning",
  "hustler-pc",
  "larp-game",
  "larp-shader",

@@ -12,7 +12,8 @@
 //! whose values between them would not fit a mesh program's output if the mesh program handed on all it can: there the usual mesh program
 //! hands on its positions alone (what the depth passes want), and the joined one the values the pixel program reads. A joined program
 //! reads the same bindings as its usual form, so the file has none beside it. [`super::joined`] says which are whose. [`NARROW`] is a compute
-//! program in waves of 16 lanes, again with the bindings of the usual one, for the cards that have such waves ([`Pack::in_waves_of_16`]).
+//! program in waves of 16 lanes for the cards that have such waves ([`Pack::in_waves_of_16`]), with the bindings of the usual one where the file
+//! has none beside it.
 use std::cmp::Ordering;
 use std::fs::File;
 use std::ops::Deref;
@@ -488,14 +489,37 @@ pub(crate) mod tests {
     #[test]
     fn a_card_with_waves_of_16_gets_the_program_made_for_them() {
         let words = Data::of(PIXEL).with_words(3).written();
-        let programs = [(7, 2, 0, words.clone(), b"in 32".to_vec()), (7, 2, 3, vec![], b"in 16".to_vec()), (8, 2, 0, words, b"in any".to_vec())];
+        let own = Data::of(PIXEL).with_words(6).written();
+        let programs = [
+            (7, 2, 0, words.clone(), b"in 32".to_vec()),
+            (7, 2, 3, vec![], b"in 16".to_vec()),
+            (8, 2, 0, words.clone(), b"in any".to_vec()),
+            (9, 2, 0, words, b"in 32".to_vec()),
+            (9, 2, 3, own, b"in 16".to_vec()),
+        ];
         for (has, seven) in [(false, &b"in 32"[..]), (true, b"in 16")] {
             let pack = pack("narrow", &programs).in_waves_of_16(has);
             let found = pack.find(7, Stage::Pixel).unwrap();
             assert_eq!((&found.code[..], found.bindings.word_count()), (seven, 4));
             assert_eq!(&pack.find(8, Stage::Pixel).unwrap().code[..], b"in any");
-            assert_eq!(pack.programs().count(), 2);
+            let nine = pack.find(9, Stage::Pixel).unwrap();
+            assert_eq!((&nine.code[..], nine.bindings.word_count()), (seven, if has { 8 } else { 4 }));
+            assert_eq!(pack.programs().count(), 3);
         }
+    }
+
+    #[test]
+    fn narrow_compute_with_own_bindings_uses_its_own_face() {
+        use super::super::bindings::tests::COMPUTE;
+        let usual = Data::of(COMPUTE).with_words(3).written();
+        let narrow = Data::of(COMPUTE).with_words(7).written();
+        let programs = [(9, 3, 0, usual, b"usual".to_vec()), (9, 3, 3, narrow, b"enginehook".to_vec())];
+        let p_off = pack("narrow-own-off", &programs).in_waves_of_16(false);
+        let u = p_off.find(9, Stage::Compute).unwrap();
+        assert_eq!((&u.code[..], u.bindings.word_count()), (&b"usual"[..], 4));
+        let p_on = pack("narrow-own-on", &programs).in_waves_of_16(true);
+        let n = p_on.find(9, Stage::Compute).unwrap();
+        assert_eq!((&n.code[..], n.bindings.word_count()), (&b"enginehook"[..], 8));
     }
 
     #[test]

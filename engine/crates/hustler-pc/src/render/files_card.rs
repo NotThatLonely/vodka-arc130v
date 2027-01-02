@@ -208,6 +208,11 @@ impl Tex {
         if let Stand::There(m) = &*made { Some(m.clone()) } else { None }
     }
 
+    /// Bytes of its memory (0 while it has none).
+    pub(super) fn bytes(&self) -> u64 {
+        if let Stand::There(m) = &*lock(&self.made) { m.place.bytes } else { 0 }
+    }
+
     /// Bytes of its memory (`None` before the card has been asked, `Some(0)` if creation failed).
     pub(super) fn placed_bytes(&self) -> Option<u64> {
         match &*lock(&self.made) {
@@ -215,11 +220,6 @@ impl Tex {
             Stand::There(m) => Some(m.place.bytes),
             Stand::Failed => Some(0),
         }
-    }
-
-    /// Bytes of its memory (0 while it has none).
-    pub(super) fn bytes(&self) -> u64 {
-        if let Stand::There(m) = &*lock(&self.made) { m.place.bytes } else { 0 }
     }
 
     fn make(&self) -> Option<Arc<Made>> {
@@ -399,15 +399,12 @@ pub(super) struct Card {
     moves: Mutex<VecDeque<Weak<Tex>>>,
     /// Windows lets us have little more than we have.
     short: AtomicBool,
-    /// A card of its own with more than 10 GiB: kept textures are bounded in steady state (`files::kept_limit`).
-    pub(super) discrete_large: bool,
-    /// A card that shares the PC's memory: bounded the same way, for what it keeps is the processor's memory too.
-    pub(super) uma: bool,
     room: Mutex<Room>,
     jobs: Mutex<VecDeque<Job>>,
     /// Set when there is something to do; set when the card has come so far.
     woken: [Event; 2],
     adapter: Option<IDXGIAdapter3>,
+    pub(super) discrete_large: bool,
     failures: Mutex<Vec<String>>,
     pub(super) counts: Counts,
 }
@@ -434,8 +431,7 @@ impl Card {
                 .and_then(|f| f.EnumAdapterByLuid(device.GetAdapterLuid()))
                 .ok();
             let dedicated = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map_or(0, |d| d.DedicatedVideoMemory as u64);
-            let uma = super::card::is_uma(device);
-            let discrete_large = !uma && dedicated > (10 << 30);
+            let discrete_large = !super::card::is_uma(device) && dedicated > (10 << 30);
             Ok(Arc::new(Card {
                 queue,
                 fence: device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(err("the files' fence"))?,
@@ -445,12 +441,11 @@ impl Card {
                 graves: Mutex::default(),
                 moves: Mutex::default(),
                 short: AtomicBool::new(false),
-                discrete_large,
-                uma,
                 room: Mutex::default(),
                 jobs: Mutex::default(),
                 woken: [Event::new()?, Event::new()?],
                 adapter,
+                discrete_large,
                 failures: Mutex::default(),
                 counts: Counts::default(),
                 device: device.cast().map_err(err("the device is no ID3D12Device10"))?,
@@ -581,9 +576,8 @@ impl Card {
         let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         // SAFETY: a plain query into our own structure.
         unsafe { self.adapter.as_ref()?.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.ok()?;
-        let room = super::card::capped(info.Budget);
-        self.short.store(info.CurrentUsage + super::card::short_margin(room) > room, Relaxed);
-        Some((room, info.CurrentUsage))
+        self.short.store(info.CurrentUsage + super::card::short_margin(info.Budget) > info.Budget, Relaxed);
+        Some((info.Budget, info.CurrentUsage))
     }
 
     fn chunk(&self, bytes: u64) -> Result<Arc<Chunk>, String> {

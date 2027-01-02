@@ -18,7 +18,7 @@ const ENGINE: &str = "hustler_game.dll";
 static CARRIED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/engine.dll"));
 const LIBRARIES: [&str; 2] = [ENGINE, r"D3D12\D3D12Core.dll"];
 /// Raise it when `larp-shader` or `hustler-pack` makes something else of the same shaders.
-const PACK: &str = "4";
+const PACK: &str = "12";
 
 pub struct Game {
     folder: PathBuf,
@@ -171,16 +171,12 @@ impl Game {
     }
 
     /// Starts the title and waits for its end. Its exit code.
-    pub fn play(&self, console: Console, stream_budget: Option<u64>, card_budget: Option<u64>, arguments: &[String]) -> Result<i32, String> {
+    pub fn play(&self, console: Console, stream_budget: Option<u64>, arguments: &[String]) -> Result<i32, String> {
         let program = self.program()?;
         let mut command = self.command(&program, console);
         command.args(arguments);
         if let Some(mb) = stream_budget {
             command.env("LARP_STREAM_BUDGET_MB", mb.to_string());
-        }
-        // The most of the card's memory the engine lets itself have (`card::shared_cap` in the PC renderer).
-        if let Some(mb) = card_budget {
-            command.env("LARP_UMA_VRAM_CAP_MB", mb.to_string());
         }
         let job = Job::new()?;
         let mut child = command.spawn().map_err(at(&program))?;
@@ -204,14 +200,23 @@ fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(&new, bytes).and_then(|()| std::fs::rename(&new, path)).map_err(at(path))
 }
 
-/// Names a folder's files and what is in them.
+/// Names a folder's files (including `wave16/` sidecars) and what is in them.
 fn contents(folder: &Path) -> Result<String, String> {
     let files = std::fs::read_dir(folder).map_err(at(folder))?;
     let mut files: Vec<_> = files.flatten().map(|f| f.path()).filter(|p| p.is_file()).collect();
+    let wave16 = folder.join("wave16");
+    if wave16.is_dir() {
+        for f in std::fs::read_dir(&wave16).map_err(at(&wave16))?.flatten() {
+            if f.path().is_file() {
+                files.push(f.path());
+            }
+        }
+    }
     files.sort();
     let mut all = blake3::Hasher::new();
     for file in files {
-        all.update(file.file_name().unwrap_or_default().as_encoded_bytes());
+        let rel = file.strip_prefix(folder).unwrap_or(&file);
+        all.update(rel.as_os_str().as_encoded_bytes());
         all.update(blake3::hash(&std::fs::read(&file).map_err(at(&file))?).as_bytes());
     }
     Ok(all.finalize().to_hex().to_string())

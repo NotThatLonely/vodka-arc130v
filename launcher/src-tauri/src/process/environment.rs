@@ -428,7 +428,12 @@ fn build_for_adapter(
         Values::new()
     };
     let choice = FrameGenChoice::resolve(|key| ctx.inherited(key), &saved_settings);
+    // The engine reads a saved choice itself. The variable would hold it there and F10 could not change it.
+    let given = ["LARP_XESS_FG", "LARP_FRAME_GENERATION", "LARP_FRAME_GENERATOR"]
+        .iter()
+        .any(|key| ctx.inherited(key).is_some());
     if kind == Kind::Play
+        && given
         && let Some(rate) = choice.xess
     {
         child.env("LARP_XESS_FG", rate.to_string());
@@ -607,10 +612,6 @@ fn build_for_adapter(
     }
     if launch.ds_lightbar != "dynamic" && !launch.ds_lightbar.is_empty() {
         child.env("LARP_DS_LIGHTBAR", &launch.ds_lightbar);
-    }
-    // Not managed, as with the Arc fixes: a `LARP_UMA_STREAM_CAP` set by hand still reaches the game when this is off.
-    if launch.arc_uma_stream_cap {
-        child.env("LARP_UMA_STREAM_CAP", "1");
     }
     if let Some(mb) = launch.kept_mips_mb {
         child.env("LARP_KEPT_MIPS_MB", mb.to_string());

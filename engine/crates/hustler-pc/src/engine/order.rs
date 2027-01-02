@@ -113,6 +113,19 @@ static STATE: OnceLock<State> = OnceLock::new();
 /// The engine's functions these stand in for.
 static RECORD: AtomicUsize = AtomicUsize::new(0);
 static MADE: AtomicUsize = AtomicUsize::new(0);
+static PHASE_ID_OFF: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+pub(crate) const SKINNING_PHASE: u32 = 58;
+
+thread_local! {
+    static CURRENT_PHASE: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Phase ID currently being recorded on this thread (`0` outside `record()`).
+#[inline]
+pub(crate) fn current_phase() -> u32 {
+    CURRENT_PHASE.get()
+}
 
 /// A job that waits.
 #[derive(Clone, Copy, Debug, Default)]
@@ -359,6 +372,18 @@ extern "system" fn lock_to_take(ring: usize) -> usize {
 
 /// In place of the engine's call of a job.
 extern "system" fn record(what: usize) -> u64 {
+    struct RestorePhase(u32);
+    impl Drop for RestorePhase {
+        fn drop(&mut self) {
+            CURRENT_PHASE.set(self.0);
+        }
+    }
+    let _restore = RestorePhase(CURRENT_PHASE.get());
+    let off = PHASE_ID_OFF.load(Acquire);
+    if off != usize::MAX && what != 0 {
+        // SAFETY: `what` is a phase record passed to `frame_render_phase_invoke` with a `u32` ID at `off`.
+        CURRENT_PHASE.set(unsafe { ((what + off) as *const u32).read() });
+    }
     // SAFETY: the function this stands in for, with its argument.
     let engines = || unsafe { std::mem::transmute::<usize, extern "system" fn(usize) -> u64>(RECORD.load(Acquire))(what) };
     // (The render thread has some of its own, which never were in the ring.)
@@ -377,6 +402,7 @@ pub(super) unsafe fn install(base: usize, hooks: &'static Hooks) -> Result<(), S
     let on = std::env::var("LARP_PC_JOB_ORDER").map_or(true, |v| v.trim() != "0");
     let to = i32::from_le_bytes(ring.take.bytes[1..].try_into().expect("four bytes"));
     let lock = (base + ring.take.rva + 5).wrapping_add_signed(to as isize);
+    PHASE_ID_OFF.store(phases.id, Release);
     let _ = STATE.set(State::new(ring, phases.names, lock, base + ring.threads, on));
     // SAFETY (all of it): by contract; ours take and give what the engine's do.
     unsafe {
@@ -617,5 +643,24 @@ mod tests {
         assert!(line.starts_with("recording: 4 frames of 2 jobs; all done "), "{line}");
         assert!(line.contains("last done: lighting 100 %; the longest: lighting "), "{line}");
         assert_eq!(s.line(), None);
+    }
+
+    #[test]
+    fn current_phase_tracks_nested_record_calls_and_restores() {
+        extern "system" fn inner(what: usize) -> u64 {
+            assert_eq!(current_phase(), SKINNING_PHASE);
+            what as u64
+        }
+        let prev_record = RECORD.swap(inner as *const () as usize, AcqRel);
+        let prev_off = PHASE_ID_OFF.swap(0x1C, AcqRel);
+        CURRENT_PHASE.set(7);
+        let mut fake_phase = [0u32; 8];
+        fake_phase[0x1C / 4] = SKINNING_PHASE;
+        let out = record(fake_phase.as_ptr() as usize);
+        assert_eq!(out, fake_phase.as_ptr() as u64);
+        assert_eq!(current_phase(), 7);
+        CURRENT_PHASE.set(0);
+        PHASE_ID_OFF.store(prev_off, Release);
+        RECORD.store(prev_record, Release);
     }
 }

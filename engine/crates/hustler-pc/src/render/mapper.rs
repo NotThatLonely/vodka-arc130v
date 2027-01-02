@@ -73,9 +73,12 @@ pub(crate) struct Mapper {
     works: AtomicBool,
     /// The last value the queue was asked for.
     told: AtomicU64,
+    /// The highest epoch whose pending work has been enqueued (may be ahead of `told`).
+    requested: AtomicU64,
     calls: AtomicU64,
     asked: AtomicU64,
     waits: AtomicU64,
+    reused: AtomicU64,
 }
 
 // SAFETY: D3D12 queues and fences are free-threaded.
@@ -253,10 +256,19 @@ impl Mapper {
             let queue: ID3D12CommandQueue = device.CreateCommandQueue(&desc).map_err(err("the mapping queue"))?;
             (queue, device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(err("the mapping fence"))?)
         };
+        let discrete = !super::card::is_uma(device);
+        let ferry_on = match std::env::var("LARP_PC_RENDER_FERRY").as_deref().map(str::trim) {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => carries || discrete,
+        };
+        if ferry_on && !carries {
+            tracing::info!("PC renderer: Ferry DMA readback queue enabled on discrete GPU (LARP_PC_RENDER_FERRY=0 disables)");
+        }
         let made = Arc::new(Mapper {
             queue,
             carrier: carries.then(|| Carrier::new(device)).transpose()?,
-            ferry: (carries && std::env::var_os("LARP_PC_RENDER_FERRY").is_none_or(|v| v != "0")).then(|| Ferry::new(device)).transpose()?,
+            ferry: ferry_on.then(|| Ferry::new(device)).transpose()?,
             lines: OnceLock::new(),
             fence,
             pending: Mutex::new(Pending { rows: Vec::new(), copies: Vec::new(), value: 1, asleep: false, wanted: false }),
@@ -264,9 +276,11 @@ impl Mapper {
             telling: Mutex::new(()),
             works: AtomicBool::new(false),
             told: AtomicU64::new(0),
+            requested: AtomicU64::new(0),
             calls: AtomicU64::new(0),
             asked: AtomicU64::new(0),
             waits: AtomicU64::new(0),
+            reused: AtomicU64::new(0),
         });
         #[cfg(test)]
         tests::ALL.lock().unwrap_or_else(|e| e.into_inner()).push((Interface::as_raw(device) as usize, Arc::downgrade(&made)));
@@ -285,6 +299,7 @@ impl Mapper {
         }
         let mut p = self.pending();
         p.rows.extend(rows.iter().map(|&row| Asked { buffer: buffer.clone(), heap: heap.cloned(), row }));
+        self.requested.fetch_max(p.value, Release);
         let asleep = std::mem::take(&mut p.asleep);
         drop(p);
         self.asked.fetch_add(rows.len() as u64, Relaxed);
@@ -320,6 +335,7 @@ impl Mapper {
             };
             let mut p = self.pending();
             p.copies.push(copy);
+            self.requested.fetch_max(p.value, Release);
             self.wakes(p);
             off += n;
         }
@@ -335,6 +351,7 @@ impl Mapper {
     pub(super) fn copy(&self, copy: Copy) {
         let mut p = self.pending();
         p.copies.push(copy);
+        self.requested.fetch_max(p.value, Release);
         self.wakes(p);
     }
 
@@ -358,7 +375,9 @@ impl Mapper {
     pub(super) unsafe fn says(&self, base: usize, off: usize, n: usize, lasting: bool) {
         // SAFETY: the caller's.
         if self.lines.get().is_some_and(|l| unsafe { l.says(base, off, n, lasting) }) {
-            self.wakes(self.pending());
+            let p = self.pending();
+            self.requested.fetch_max(p.value, Release);
+            self.wakes(p);
         }
     }
 
@@ -388,14 +407,22 @@ impl Mapper {
             }
             // (Before they are taken: what comes later is for the next call, and has its value.)
             self.lines.get().map(Lines::begins);
+            let value = p.value;
+            self.requested.fetch_max(value, Release);
             p.value += 1;
             p.wanted = false;
-            (std::mem::take(&mut p.rows), std::mem::take(&mut p.copies), p.value - 1)
+            (std::mem::take(&mut p.rows), std::mem::take(&mut p.copies), value)
         };
-        let heap = |a: &Asked| a.heap.as_ref().map_or(0, |h| h.as_raw() as usize);
-        let rows: Vec<_> = asked.iter().map(|a| (a.buffer.as_raw() as usize, heap(a), a.row)).collect();
-        for (n, rows) in calls(&rows) {
-            self.call(&asked[n].buffer, asked[n].heap.as_ref(), &rows);
+        if let [a] = asked.as_slice() {
+            if a.row.tiles != 0 {
+                self.call(&a.buffer, a.heap.as_ref(), std::slice::from_ref(&a.row));
+            }
+        } else if !asked.is_empty() {
+            let heap = |a: &Asked| a.heap.as_ref().map_or(0, |h| h.as_raw() as usize);
+            let rows: Vec<_> = asked.iter().map(|a| (a.buffer.as_raw() as usize, heap(a), a.row)).collect();
+            for (n, rows) in calls(&rows) {
+                self.call(&asked[n].buffer, asked[n].heap.as_ref(), &rows);
+            }
         }
         copies.extend(self.lines.get().into_iter().flat_map(Lines::take));
         if let (Some(carrier), false) = (&self.carrier, copies.is_empty()) {
@@ -499,19 +526,43 @@ impl Mapper {
 
     /// Lists sent to `queue` from now on find all memory that was asked for before.
     pub(crate) fn before(&self, queue: &ID3D12CommandQueue) -> Result<(), String> {
-        let n = self.hurried()?;
-        if self.done() >= n {
+        let mut known = 0;
+        self.before_known(queue, &mut known)
+    }
+
+    /// Like [`Self::before`], skipping `queue.Wait` when this physical `queue` has already waited for at least the latest mapping epoch (`known`).
+    pub(crate) fn before_known(&self, queue: &ID3D12CommandQueue, known: &mut u64) -> Result<(), String> {
+        let target = self.requested.load(Acquire);
+        if *known >= target {
+            self.reused.fetch_add(1, Relaxed);
             return Ok(());
         }
-        self.waits.fetch_add(1, Relaxed);
-        // SAFETY: a queue of the same device; the signal for the value is on ours already, or the thread that puts it there is on its way. (A device that
-        // is gone lets nobody wait.)
-        unsafe { queue.Wait(&self.fence, n) }.map_err(err("a wait for mappings"))
+        let n = self.hurried()?;
+        if *known >= n {
+            self.reused.fetch_add(1, Relaxed);
+            return Ok(());
+        }
+        let done = self.done();
+        if done < n {
+            self.waits.fetch_add(1, Relaxed);
+            // SAFETY: a queue of the same device; the signal for the value is on ours already, or the thread that puts it there is on its way. (A device that
+            // is gone lets nobody wait.)
+            unsafe { queue.Wait(&self.fence, n) }.map_err(err("a wait for mappings"))?;
+        }
+        *known = n;
+        Ok(())
     }
 
     pub(crate) fn line(&self) -> String {
         let n = |v: &AtomicU64| v.load(Relaxed);
-        format!("mappings: {} rows in {} calls behind {} signals; a queue waited for them {} times", n(&self.asked), n(&self.calls), n(&self.told), n(&self.waits))
+        let reused = n(&self.reused);
+        format!(
+            "mappings: {} rows in {} calls behind {} signals; a queue waited for them {} times ({reused} reused)",
+            n(&self.asked),
+            n(&self.calls),
+            n(&self.told),
+            n(&self.waits),
+        )
             + &self.carrier.as_ref().map_or(String::new(), |c| {
                 let same = self.lines.get().map_or(0, |l| n(&l.same));
                 format!(

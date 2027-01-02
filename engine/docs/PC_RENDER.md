@@ -635,7 +635,7 @@ itself with Intel's cards alone. Much of it is vodka's, larp-on-arc's or D4ZH's,
 | The card reads far behind a buffer of constants | lanes that sit idle read at a place they work out, and a buffer bound by its address has no size | such buffers come through the tables (`hustler-pack`, `sized`) |
 | The engine crashes in a minute, each time elsewhere | the card writes whole lines of 64 bytes back into shared memory, over what the processor wrote beside them | such memory has its lines for itself ([PC_SYSTEM.md](PC_SYSTEM.md), "Memory") |
 | Textures stay coarse | the card names 128 MiB of its own | the PC's memory counts as its |
-| Dispatches run one after another | the driver, on its graphics queue | each is an indirect call of one (`LARP_PC_RENDER_OVERLAP`) |
+| Dispatches run one after another | the driver, on its graphics queue | each is an indirect call of one, our own for the ray structures too (`LARP_PC_RENDER_OVERLAP`) |
 | What a copy wrote is not there for what comes next | the driver waits for nothing at a global barrier for "anything by anybody" | a legacy barrier for writes goes before it (`LARP_PC_RENDER_LEGACY_WAITS`) |
 | Shadows lie in stripes | vodka's hand-written lighting programs have nine bits for a tile's column, the translator read eight | it knows both (`emit/by_hash/wide_tiles.rs`) |
 | Barriers for depth take 4 us a pair | those that say exactly what is done; the work in them is needed | nothing: one for anything by anybody takes 0.2 and leaves it out, and the picture falls to blocks |
@@ -645,7 +645,7 @@ itself with Intel's cards alone. Much of it is vodka's, larp-on-arc's or D4ZH's,
 `upscaler = xess` (`LARP_UPSCALER`) has Intel's XeSS make the picture as large as the screen, on any maker's card; `upscaler_scale` is the part of the width and height
 the engine draws. It answers for the console's upscaler, by that one's own functions (`xess.rs`), and the engine is told to choose it on either console
 (`engine/small.rs`). `frame_generation` (`LARP_XESS_FG=<pictures for one>`) shows generated ones between the engine's: the window's buffers are Intel's then
-(`xefg.rs`), and a present of ours is several of its. Both need a start anew. The libraries (`libxess.dll`, `libxess_fg.dll`, `libxell.dll`) are Intel's and not in
+(`xefg.rs`), and a present of ours is several of its. The upscaler needs a start anew, and so does the choice of who generates. The libraries (`libxess.dll`, `libxess_fg.dll`, `libxell.dll`) are Intel's and not in
 the repository: `LARP_XESS_PATH`, or `xess` beside the program.
 
 `upscaler_mode = dynamic` lets `hold.rs` choose the part: it starts at half of the width and height, goes down to 0.42 and a third after eight seconds in
@@ -655,7 +655,14 @@ it is known to `engine/small.rs`); that is a pause of nearly a second. So is any
 every such picture with every page of every other to find the shared ones; `engine/shared_pages.rs` marks them in a table instead. No prepared pipeline
 depends on the size.
 
-Intel's own limit on an Arc is 4x. Started with 5x or 6x, `xefg/limit.rs` raises it in the memory of the loaded library; a build of it that it does not know
+`frame_generation` changes while the game runs. From 2x to 4x, or down from anywhere, the library is only told another number. To switch it on or off, or to
+go above 4x the first time, the window gets another swap chain (`Chain::fits`): the card finishes every present, the old chain goes with all its buffers and
+then Intel's contexts, for a window has room for one chain only. Off is the plain chain again, so nothing of Intel's stays behind. On an Arc B390 at
+1920x1200 that took 0.16 to 0.33 s to switch it off, 0.45 to 0.7 s to switch it on (1.1 s the first time in one run) and 0.9 s from 4x to 6x (2026-12-31, three runs, 23 changes). Standing in one
+place: 27.0 fps before it was ever on, 27.1 after it was on and off again. If Intel's chain cannot be had, it is not tried again before the next start.
+Where the window's buffers are Streamline's (Reflex on GeForce), it stays with a start anew. Not tried on NVIDIA and AMD. No prepared pipeline depends on it.
+
+Intel's own limit on an Arc is 4x. Asked for 5x or 6x, `xefg/limit.rs` raises it in the memory of the loaded library; a build of it that it does not know
 stays at 4x, and with 4x or less nothing is touched. **Intel's licence does not allow changing its library**, so whether to use these two is up to whoever
 runs the program. That the library has such a limit to raise was found by FakeMichau (dlssg-to-xefg, GPL-3.0).
 
@@ -718,12 +725,31 @@ size, 32 MiB each at 3840x2160. Not tried in HDR. **XeSS frame generation is sti
 ### Panels
 
 `src/panels/`: how the game runs, at one of six places at the edge of the picture (F9: one number, how fast, all of it, off), and the player's settings (F10, or View and Menu together
-on a pad). They look as VODKA's always have: `larp-overlay`, the crate that draws them, is that of the engine before this one, and so are the words
-(`catalog.rs`, `controls.rs`) and the places on the picture. Nothing of a panel is drawn by the card but the panel itself: a thread of ours works out
+on a pad). `larp-overlay`, the crate that draws them, is that of the engine before this one, and so are the words (`catalog.rs`, `controls.rs`).
+The figures look as VODKA's always have. Its watts are those of Windows' counters "Energy Meter" (`power.rs`), read once a second by a
+thread of its own, as the first question takes 0.8 s: the processor's cores, the graphics in its chip, and the whole chip, which is what a handheld's TDP setting limits. Nobody asks a card of its own, so there is no "GPU power" with one.
+The settings cover the picture and are drawn after the game's own settings page, whose sizes and colours were
+measured on pictures of it. The palms behind them are those the game has behind its questions. They are not ours to give away, so `panels/art.rs` reads them from
+the player's own files, 145 KB at a fixed place of the one build this engine is for; if that fails, the ground is without them. The narrow letters are Archivo at width 62. Painting
+the page takes about 22 ms at 1920x1200 and 80 ms at 3840x2160, the first time 0.18 and 0.46 s for the ground, on the panels' own thread. Nothing of a panel is drawn by the card but the panel itself: a thread of ours works out
 what it says, makes a picture of it in ordinary memory, and the present lays that over the frame, texel for texel, from memory the card reads directly.
 A panel is painted anew when something on it changes, the figures four times a second. While none is open, that is a look at one number a frame, and the
 thread sleeps. (What is seen while pipelines are compiled before play, `waiting.rs`, is drawn by Windows' own functions, `page.rs` and `paint.rs`; what is seen while
 some are during play, `compiling.rs`, is a card of `larp-overlay`'s in a window of its own, and so is the mark on a dark screen at the start.)
+
+The settings can also be opened from the game's pause menu (`engine/pause_menu.rs`). As that page comes up the engine clones its own row "Settings" twice for
+us; the clones get an id, a text and an event of their own, "Quit Game" a door drawn by us in place of the gear, and the event is caught where the engine would act on it. "Vodka-ArcG3 Settings" opens the panel, without
+its page "Game" and without the FPS, what limits it and the VRAM: the game stands still behind it, and the figures would say nothing. "Quit Game" has the engine ask its own kind of question first. Its palms are drawn for 16:9 and ended above the lower edge of a 16:10 screen; `cover` makes them as large as the page. Before the list of rows ends it gets back the array it had, which is part
+of a loaded file. If any of the places is not as expected, the menu stays the game's. How it is done was found by PengVIn (Panzanella, GPL-3.0-or-later).
+
+Their words follow the game's language, eleven beside English. That is the one chosen in the game's own settings (UI, Language), which counts more than
+`LARP_GAME_LANGUAGE` once somebody chose there, and it may change during play. So `words` compares the number of the loaded language (+0x6C32208) with the number
+the engine gives each name (+0x6891D0). Simplified Chinese is `zh-SG` there; `zh-CN` has no number.
+
+Pointing at a row with the mouse selects it. `mouselook.rs` looks where the game hands what was pressed to its menus (+0xCAB381), which it does paused or not; it
+knows the menus from what they are told (+0x583F9B0) until they end (+0x22BD6C0). The older place, +0x22BF310, is never reached in the pause menu. A row
+is one if the list says so (+0xC80B90), and only in lists at the top of a page: the boxes inside a row are lists too. Whether something can be chosen is asked
+of the widget, not of its focus object; the wrong one of the two ended the game.
 
 Keys and mouse come from the window (`panels::message`, before the input side sees them), pads are read by the thread while the menu is open, and the
 game hears of none of them then. F9 and F10 are the exception: a thread asks Windows a hundred times a second whether they are down. A handheld's
@@ -732,6 +758,11 @@ driver, and for other cards from what Windows counts for each of their engines (
 
 Pixels are drawn four at a time, and at a panel's edge some of the four lie outside of it. Nobody sees what comes of those, but they read too, and
 memory given by its address alone has no length the card could hold them to: the first version lost the device. The shader keeps them inside.
+
+The full panel also says how long the card takes for upscaling and for frame generation (`render/took.rs`): timestamps on both sides of the upscaler's
+work, and for XeSS frame generation from the end of our last list to the first one handed over behind the present, for Intel's library works on our queue in
+between. On an Arc B390 at 1920x1200, 960x608 drawn: 1.6 ms, and 3.2 ms at 2x, 7.4 ms at 4x, while a frame grew from 41.5 to 46.3 ms from the one to
+the other. DLSS Frame Generation has no such line: it works on a queue of its own. Nothing is measured while that panel is not shown.
 
 A panel's memory is whole pieces of 2 MiB (`Sheet`). In smaller ones the device was lost some ten seconds after the title's world was there, on a GeForce
 RTX 5070 Ti behind a cable (driver 621.47) at 2560x1440 with DLSS Performance: an MMU fault, always at the same instruction, in 24 of 26 runs. Every list
@@ -747,7 +778,7 @@ built them into a version of the program and kept it on disk ("The recorder"). W
 up for developers, the old way had no stripes either: 0 of 661, against 52 of 658 with it. The last draw of a frame has its numbers in memory too. With the numbers
 in front of the texels it was 0 of 468 and 0 of 661, at the same rate.
 
-The menu's last page is about the game itself. **Quit Game** ends it as closing its window does (`system::end`), after a second press.
+The menu's last page is about the game itself. **Quit Game** ends it as closing its window does (`system::end`), after a second press. From then on the window keeps the picture it has (`system::ends`): the engine gets a second to put itself aside, and would show its menu again.
 
 ## Long frames
 

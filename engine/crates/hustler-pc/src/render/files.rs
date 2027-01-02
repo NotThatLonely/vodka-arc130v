@@ -48,9 +48,6 @@ const KEPT_MAX_COUNT: usize = 8192;
 const UNTOLD: u64 = 1 << 30;
 /// Bytes of loaded textures that wait for a thread to lay them out. (Past it whoever brings one does it himself.)
 const STAGED: usize = 256 << 20;
-/// The same in the low-RAM profile ([`crate::low_ram`]), and for the blocks below.
-const STAGED_LOW_RAM: usize = 48 << 20;
-const BLOCKS_LOW_RAM: usize = 8 << 20;
 /// Memory for reads that is kept for the next ones, in blocks of two to the power of so much and more.
 const BLOCKS: usize = 96 << 20;
 const LEAST: u32 = 12;
@@ -193,7 +190,7 @@ impl Drop for Block {
         let bytes = Blocks::layout(self.class).size();
         {
             let mut b = lock(&self.blocks.0);
-            if self.class < CLASSES && b.1 + bytes <= (if crate::low_ram() { BLOCKS_LOW_RAM } else { BLOCKS }) {
+            if self.class < CLASSES && b.1 + bytes <= BLOCKS {
                 b.0[self.class].push(self.at);
                 b.1 += bytes;
                 return;
@@ -750,9 +747,9 @@ impl Files {
     pub(crate) fn new(device: &ID3D12Device) -> Result<Arc<Files>, String> {
         let card = Card::new(device)?;
         let kept_mb = files_kept_mb();
-        if card.discrete_large || card.uma || kept_mb.is_some() {
+        if card.discrete_large || kept_mb.is_some() {
             let budget = card.budget().map(|(b, _)| b);
-            let cap = kept_limit(kept_mb, card.discrete_large || card.uma, budget);
+            let cap = kept_limit(kept_mb, card.discrete_large, budget);
             tracing::info!(
                 discrete_large = card.discrete_large,
                 budget_mib = budget.map(|b| b >> 20),
@@ -1320,7 +1317,7 @@ impl Files {
         let budget = self.card.budget();
         let (_, spare) = self.card.memory();
         let reserve = budget.map_or(RESERVE, |(b, _)| trim_reserve(b));
-        let cap = kept_limit(files_kept_mb(), self.card.discrete_large || self.card.uma, budget.map(|(b, _)| b));
+        let cap = kept_limit(files_kept_mb(), self.card.discrete_large, budget.map(|(b, _)| b));
         let mut evicted = Vec::new();
         let mut books = self.books();
         books.store.refresh_pending();
@@ -1624,7 +1621,7 @@ impl Files {
             return handle;
         };
         // (Its memory may go as soon as it is in its place: what waits is a copy.)
-        if self.staged.fetch_add(bytes.len(), Relaxed) + bytes.len() <= (if crate::low_ram() { STAGED_LOW_RAM } else { STAGED }) {
+        if self.staged.fetch_add(bytes.len(), Relaxed) + bytes.len() <= STAGED {
             lock(&self.loads.0).push_back(Load { handle, tex, layout, bytes: Bytes::Kept(bytes.to_vec()) });
             self.loads.1.notify_one();
         } else {
