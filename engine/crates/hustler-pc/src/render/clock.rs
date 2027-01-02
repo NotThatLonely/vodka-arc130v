@@ -18,9 +18,9 @@ use super::recorder::Open;
 use crate::d3d::err;
 
 /// Timestamps of a list at most: what comes behind the last but one counts for the kind before.
-const MARKS: usize = 64;
+const MARKS: usize = 256;
 /// Lists that have some, by their number.
-const LISTS: usize = 2048;
+const LISTS: usize = 512;
 /// Kinds a report names, on the graphics queue and on the compute queue.
 const NAMED: [usize; 2] = [36, 14];
 

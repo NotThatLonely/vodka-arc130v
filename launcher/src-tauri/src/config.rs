@@ -124,9 +124,6 @@ pub struct LaunchOptions {
     pub arc_merge_snapshots: bool,
     pub arc_dispatch_overlap: bool,
     pub arc_xell_ticks: bool,
-    /// `LARP_UMA_STREAM_CAP=1`: an integrated card (memory shared with the PC) gets a streaming target of a third of its memory, as a small card does.
-    /// Unlike the fixes above it is off by default and on sends `1`.
-    pub arc_uma_stream_cap: bool,
     pub steadier_sound: bool,
     pub weather_fix: bool,
     /// Restore missing rainfall during free roam.
@@ -244,7 +241,6 @@ impl Default for LaunchOptions {
             arc_merge_snapshots: true,
             arc_dispatch_overlap: true,
             arc_xell_ticks: true,
-            arc_uma_stream_cap: false,
             steadier_sound: false,
             weather_fix: false,
             rain_fix: true,

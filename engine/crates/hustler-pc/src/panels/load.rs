@@ -7,6 +7,7 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, GetSystemTimes};
 
 use super::figures::Figures;
+use super::power::Power;
 use crate::{render, settings};
 
 /// Time on all processors together: with this program, with nothing, and all there was.
@@ -43,6 +44,7 @@ pub(super) struct Load {
     processor: Option<[f32; 2]>,
     worked: Option<(Instant, Vec<u64>)>,
     card: Option<f32>,
+    power: Option<Power>,
 }
 
 /// How busy the busiest of the card's engines was, in percent: what each has worked for the game before and by now, in tenths of a microsecond.
@@ -55,8 +57,15 @@ impl Load {
     /// Shorter than this the counts of time say little.
     const OVER: Duration = Duration::from_millis(900);
 
-    /// Puts it all into the figures.
-    pub(super) fn fill(&mut self, figures: &mut Figures, now: Instant) {
+    /// Puts it all into the figures. (`all`: what only the whole panel shows too.)
+    pub(super) fn fill(&mut self, figures: &mut Figures, now: Instant, all: bool) {
+        if !all {
+            self.power = None;
+        } else {
+            figures.watts = self.power.get_or_insert_with(Power::begin).now();
+            // (A card of its own draws what the processor's chip knows nothing of.)
+            figures.watts[1] = figures.watts[1].filter(|_| render::card_within());
+        }
         match self.spent {
             Some((since, before)) if now.saturating_duration_since(since) >= Self::OVER => {
                 if let Some(spent) = Spent::now() {
@@ -135,13 +144,13 @@ mod tests {
         let [game, all, left] = memory().unwrap();
         assert!(game > 1 << 20 && all > game && left > 1 << 20, "{game} {all} {left}");
         let (mut load, mut figures, t) = (Load::default(), Figures::default(), Instant::now());
-        load.fill(&mut figures, t);
+        load.fill(&mut figures, t, false);
         assert_eq!(figures.processor, None);
         let before = Spent::now().unwrap();
         while Spent::now().unwrap() == before {
             std::hint::spin_loop();
         }
-        load.fill(&mut figures, t + Duration::from_secs(1));
+        load.fill(&mut figures, t + Duration::from_secs(1), false);
         let [game, all] = figures.processor.unwrap();
         assert!((0.0..=100.0).contains(&game) && (0.0..=100.0).contains(&all), "{game} {all}");
     }

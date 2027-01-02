@@ -76,11 +76,18 @@ impl Bench {
 }
 
 #[test]
+fn ahead_counts_right_sizes_uncut_pools() {
+    assert_eq!(ahead_counts(false), AHEAD);
+    assert_eq!(ahead_counts(true), AHEAD_UNCUT);
+    assert!(AHEAD_UNCUT[0] >= 256 && AHEAD_UNCUT[0] < AHEAD[0]);
+}
+
+#[test]
 fn lists_made_ahead_are_taken_before_more_are_made() {
     let Some(b) = Bench::new() else { return };
     b.put(&[7, 0, 0]);
     let filled = AtomicU64::new(0);
-    b.s.make_ahead(|_| _ = filled.fetch_add(1, Relaxed)).unwrap();
+    b.s.make_ahead(false, |_| _ = filled.fetch_add(1, Relaxed)).unwrap();
     let made = AHEAD.iter().sum::<usize>();
     assert_eq!((lock(&b.s.pairs).len(), filled.load(Relaxed)), (made, made as u64));
     b.s.go(0, vec![b.copy(false, 0, 1)]);

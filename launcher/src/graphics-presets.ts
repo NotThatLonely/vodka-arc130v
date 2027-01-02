@@ -11,8 +11,8 @@ export type GraphicsPreset = {
 }
 
 const profiles = [
-  { id: 'handheld', label: 'Handheld', mode: 'performance', draw: '50%', density: '40%',
-    hint: 'For handheld PCs. Max FPS with simpler shadows, lighting, water, and hair.' },
+  { id: 'potato', label: 'Potato', mode: 'ultra performance', draw: '20%', density: '40%',
+    hint: 'For steady FPS above all. Blurry image, simpler shadows, lighting, water, and hair, and distant objects disappear early.' },
   { id: 'max-fps', label: 'Max FPS', mode: 'performance', draw: '50%', density: '40%',
     hint: 'Highest FPS for 8 GB GPUs. Softer image.' },
   { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', density: '50%',
@@ -24,8 +24,8 @@ const profiles = [
 ]
 
 // What PengVIn's Handheld preset (868b0c8, GPL-3.0-or-later) lowers below Series S.
-// Its grass distance of 0.5 is left out: 50% draw distance already makes it 0.4.
-const handheldDetail: Values = {
+// Its grass distance of 0.5 is left out: 20% draw distance already makes it less.
+const potatoDetail: Values = {
   ambient_lighting_quality: 'low',
   directional_shadow_quality: 'low',
   hair_quality: 'low',
@@ -145,9 +145,9 @@ function activeProDetail(): Values | undefined {
   return current > Object.keys(proDetail).length / 2 ? proDetail : undefined
 }
 
-// As for Pro, a majority tells an edited Handheld from single low settings.
-function activeHandheldDetail(): Values | undefined {
-  return detailScore(handheldDetail) > Object.keys(handheldDetail).length / 2 ? handheldDetail : undefined
+// As for Pro, a majority tells an edited Potato from single low settings.
+function activePotatoDetail(): Values | undefined {
+  return detailScore(potatoDetail) > Object.keys(potatoDetail).length / 2 ? potatoDetail : undefined
 }
 
 export function activeConsoleProfile() {
@@ -203,16 +203,16 @@ export function graphicsPresets() {
   const intel = isIntelGpu()
   const fg = smartFrameGeneration()
   const pins = presetOverrides()
-  // The other tiers take back what Handheld lowered, and nothing the player set.
-  const lowered = Object.keys(activeHandheldDetail() ?? {}).filter(key => settingValue(key) === handheldDetail[key])
-  const restored = Object.fromEntries(lowered.map(key => [key, handheldReplaced()[key] ?? 'default']))
+  // The other tiers take back what Potato lowered, and nothing the player set.
+  const lowered = Object.keys(activePotatoDetail() ?? {}).filter(key => settingValue(key) === potatoDetail[key])
+  const restored = Object.fromEntries(lowered.map(key => [key, potatoReplaced()[key] ?? 'default']))
   return profiles.map(profile => {
     const settings: Values = {
-      ...(profile.id === 'handheld' ? handheldDetail : restored),
+      ...(profile.id === 'potato' ? potatoDetail : restored),
       ...fg.settings,
       upscaler: nvidia ? 'dlss' : intel ? 'xess' : 'fsr', upscaler_mode: profile.mode,
       // On an Arc G3 a coarser level gave no FPS (measured), only blur.
-      texture_detail: ['handheld', 'max-fps'].includes(profile.id) && !intel ? '1 level down' : 'full',
+      texture_detail: ['potato', 'max-fps'].includes(profile.id) && !intel ? '1 level down' : 'full',
       draw_scale: profile.draw, lod_scale: 'default',
       crowd_density: profile.density, traffic_density: profile.density,
     }
@@ -306,11 +306,11 @@ export function customPreset(): GraphicsPreset | undefined {
     if (typeof saved?.launch?.useMfgUnlocker !== 'boolean' || !saved.settings) return
     // Only restore keys still owned by a tier, excluding current Linux pins.
     const settings: Values = {}
-    for (const name of Object.keys(graphicsPresets()[0].settings)) {
+    for (const name of Object.keys({ ...potatoDetail, ...graphicsPresets()[0].settings })) {
       if (!Object.hasOwn(saved.settings, name) && ['upscaler', 'upscaler_mode', 'frame_generation'].includes(name)) continue
-      // A mix saved under another tier says nothing of Handheld's details.
-      if (!Object.hasOwn(saved.settings, name) && name in handheldDetail) {
-        if (activeHandheldDetail() && settingValue(name) === handheldDetail[name]) settings[name] = handheldReplaced()[name] ?? 'default'
+      // A mix saved under another tier says nothing of Potato's details.
+      if (!Object.hasOwn(saved.settings, name) && name in potatoDetail) {
+        if (activePotatoDetail() && settingValue(name) === potatoDetail[name]) settings[name] = potatoReplaced()[name] ?? 'default'
         continue
       }
       const value = saved.settings[name]
@@ -339,12 +339,12 @@ export function applyWithUndo(edit: GraphicsPreset, label: string, tier?: string
 // Only keys still at their Pro value use them.
 let beforePro: { profile: string; dataDir: string; settings: Values } | undefined
 
-// The same for the details Handheld lowered.
-let beforeHandheld: typeof beforePro
+// The same for the details Potato lowered.
+let beforePotato: typeof beforePro
 
-function handheldReplaced(): Values {
+function potatoReplaced(): Values {
   const { activeProfile, paths: { dataDir } } = state.config
-  return beforeHandheld?.profile === activeProfile && beforeHandheld.dataDir === dataDir ? beforeHandheld.settings : {}
+  return beforePotato?.profile === activeProfile && beforePotato.dataDir === dataDir ? beforePotato.settings : {}
 }
 
 export function applyConsoleProfile(id: string): void {
@@ -376,11 +376,11 @@ export function applyGraphicsPreset(id: string): void {
   }
   const preset = graphicsPresets().find(item => item.id === id)
   if (!preset) return
-  const replaced = id === 'handheld' && !activeHandheldDetail()
-    ? Object.fromEntries(Object.keys(handheldDetail).map(key => [key, settingValue(key, 'saved')])) : undefined
+  const replaced = id === 'potato' && !activePotatoDetail()
+    ? Object.fromEntries(Object.keys(potatoDetail).map(key => [key, settingValue(key, 'saved')])) : undefined
   applyWithUndo(preset, t(preset.label), id)
   // After the edit, which may have forked the Default profile.
-  if (replaced) beforeHandheld = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, settings: replaced }
+  if (replaced) beforePotato = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, settings: replaced }
 }
 
 export function undoGraphicsPreset(): void {
@@ -394,7 +394,7 @@ export function undoGraphicsPreset(): void {
 
 export function experimentalOverrides(): string[] {
   // A Pro profile can have extra overrides. Keep its curated detail intact.
-  const owned = { ...activeProDetail(), ...activeHandheldDetail() }
+  const owned = { ...activeProDetail(), ...activePotatoDetail() }
   return [...state.definitions.values()]
     .filter(({ advanced, key }) => advanced && settingValue(key) !== 'default' && settingValue(key) !== owned[key])
     .map(def => def.key)

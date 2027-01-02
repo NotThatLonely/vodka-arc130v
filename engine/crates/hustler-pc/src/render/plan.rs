@@ -153,3 +153,10 @@ pub struct Plan {
     /// The words of the root signature all this takes (at most 64).
     pub dwords: u32,
 }
+
+impl Plan {
+    /// Whether any stage in this pipeline binds unordered-access views (table or root UAVs).
+    pub fn has_uav(&self) -> bool {
+        self.stages.iter().any(|s| !s.uavs.is_empty() || !s.root_uavs.is_empty())
+    }
+}

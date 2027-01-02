@@ -37,17 +37,17 @@ pub(crate) fn installed_build_id(path: &Path) -> Option<String> {
     Some(std::str::from_utf8(stamp).ok()?.trim_end_matches(';').to_owned())
 }
 
-/// Where this fork publishes its releases (Forgejo). Upstream's have no Arc fixes.
+/// Where this fork publishes its releases (Forgejo).
 const HOST: &str = "git.gtahub.st";
-const API: &str = "https://git.gtahub.st/api/v1/repos/Soematra/vodka-arcg3/releases";
-pub const PAGE: &str = "https://git.gtahub.st/Soematra/vodka-arcg3/releases";
-const ATTACHMENTS: &str = "https://lucia.st/git/Soematra/vodka-arcg3/";
+const API: &str = "https://git.gtahub.st/api/v1/repos/ZumoDePapaya/vodka-arcg3/releases";
+pub const PAGE: &str = "https://git.gtahub.st/ZumoDePapaya/vodka-arcg3/releases";
+const ATTACHMENTS: &str = "https://lucia.st/git/ZumoDePapaya/vodka-arcg3/";
 pub const ASSET_NAME: &str = "vodka-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The tag this build is released under, without its `v`. Raise the number for each
 /// release of the same upstream version, or the updater does not offer it.
-pub const CURRENT_RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-arc.1");
+pub const CURRENT_RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), "-arc-b580.5");
 
 const MAX_RELEASE_ZIP: u64 = 256 * 1024 * 1024;
 const MAX_RELEASE_MEMBER: u64 = 128 * 1024 * 1024;
@@ -559,6 +559,11 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
                 if Path::new(crate::pcsetup::SHADOW_OD).file_name()? != nested {
                     return None;
                 }
+            } else if name == "wave16" {
+                let nested = iter.next()?.as_os_str().to_str()?;
+                if !nested.ends_with(".compute.dxil") || !update_shader_name(nested) {
+                    return None;
+                }
             } else if !update_shader_name(name) {
                 return None;
             }
@@ -649,12 +654,38 @@ fn restart_with_clean_pack(
             }
         }
     }
+    let w16_parent = dir.join("wave16");
+    if w16_parent.try_exists()? {
+        let meta = fs::symlink_metadata(&w16_parent)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            ensure!(meta.file_attributes() & 0x400 == 0, "Linked wave16 directory");
+        }
+        ensure!(meta.is_dir(), "Invalid wave16 directory");
+        for entry in fs::read_dir(&w16_parent)? {
+            let entry = entry?;
+            let fname = entry.file_name();
+            let lower = fname.to_string_lossy().to_ascii_lowercase();
+            let rel = Path::new("wave16").join(&fname);
+            if !incoming.contains(&Path::new("wave16").join(&lower))
+                && lower.ends_with(".compute.dxil")
+                && update_shader_name(&lower)
+                && entry.file_type()?.is_file()
+            {
+                stale.push(rel);
+            }
+        }
+    }
     if stale.is_empty() {
         return restart();
     }
     let backup = tempfile::Builder::new().prefix("vodka-previous-shaders-").tempdir_in(root)?;
     if stale.iter().any(|p| p == od) {
         fs::create_dir(backup.path().join("nvidia-od"))?;
+    }
+    if stale.iter().any(|p| p.parent() == Some(Path::new("wave16"))) {
+        fs::create_dir(backup.path().join("wave16"))?;
     }
     let mut moved = Vec::new();
     let result = (|| {
@@ -1557,7 +1588,7 @@ mod tests {
 
     #[test]
     fn allowed_hosts_reject_untrusted_urls() {
-        assert!(allowed_update_url(&format!("{PAGE}/download/v0.9.0-arc.1/{ASSET_NAME}")));
+        assert!(allowed_update_url(&format!("{PAGE}/download/v0.9.4-arc-b580.5/{ASSET_NAME}")));
         assert!(allowed_update_url(
             "https://git.gtahub.st/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"
         ));
@@ -1573,15 +1604,15 @@ mod tests {
     #[test]
     fn forgejo_redirects_only_to_the_requested_release_attachment() {
         for (tag, id, name) in [
-            ("v0.9.0-arc.1", "16108", CHECKSUMS_NAME),
-            ("v0.9.0-arc.1", "16105", ASSET_NAME),
-            ("v0.8.1-arc.1", "14986", CHECKSUMS_NAME),
+            ("v0.9.4-arc-b580.5", "30187", CHECKSUMS_NAME),
+            ("v0.9.4-arc-b580.5", "30186", ASSET_NAME),
+            ("v0.9.4-arc-b580.10", "30200", CHECKSUMS_NAME),
         ] {
             let original = url(&format!(
-                "https://git.gtahub.st/Soematra/vodka-arcg3/releases/download/{tag}/{name}"
+                "https://git.gtahub.st/ZumoDePapaya/vodka-arcg3/releases/download/{tag}/{name}"
             ));
             let attachment = url(&format!(
-                "https://lucia.st/git/Soematra/vodka-arcg3/{tag}/{id}/{name}"
+                "https://lucia.st/git/ZumoDePapaya/vodka-arcg3/{tag}/{id}/{name}"
             ));
             assert!(allowed_update_url(original.as_str()));
             assert!(!allowed_update_url(attachment.as_str()));
@@ -1592,16 +1623,16 @@ mod tests {
 
     #[test]
     fn redirects_require_exact_release_tags() {
-        for tag in ["v1.2.3-arc.2", "v1.2.3-arc.10"] {
+        for tag in ["v1.2.3-arc-b580.2", "v1.2.3-arc-b580.10"] {
             let original = url(&format!("{PAGE}/download/{tag}/{ASSET_NAME}"));
-            let next = url(&format!("https://lucia.st/git/Soematra/vodka-arcg3/{tag}/1/{ASSET_NAME}"));
+            let next = url(&format!("https://lucia.st/git/ZumoDePapaya/vodka-arcg3/{tag}/1/{ASSET_NAME}"));
             assert!(allowed_redirect(&[original], &next));
         }
         for tag in [
-            "1.2.3-arc.1", "v1.2.3", "v1.2.3-rc.1", "v1.2.3-arc", "v1.2.3-arc.",
-            "v1.2.3-arc.1.2", "v1.2.3-arc.1+meta", "v1.2.3-arc.-1", "v1.2.3-arc.01",
+            "1.2.3-arc-b580.1", "v1.2.3", "v1.2.3-rc.1", "v1.2.3-arc-b580", "v1.2.3-arc-b580.",
+            "v1.2.3-arc-b580.1.2", "v1.2.3-arc-b580.1+meta", "v1.2.3-arc-b580.-1", "v1.2.3-arc-b580.01",
         ] {
-            let next = url(&format!("https://lucia.st/git/Soematra/vodka-arcg3/{tag}/1/{ASSET_NAME}"));
+            let next = url(&format!("https://lucia.st/git/ZumoDePapaya/vodka-arcg3/{tag}/1/{ASSET_NAME}"));
             assert!(!allowed_response_url(&next), "{tag}");
         }
     }
@@ -1609,28 +1640,28 @@ mod tests {
     #[test]
     fn mirror_redirect_cannot_switch_host_release_or_file() {
         let previous = [url(
-            "https://git.gtahub.st/Soematra/vodka-arcg3/releases/download/v0.9.0-arc.1/SHA256SUMS.txt",
+            "https://git.gtahub.st/ZumoDePapaya/vodka-arcg3/releases/download/v0.9.4-arc-b580.5/SHA256SUMS.txt",
         )];
         for target in [
-            "http://lucia.st/git/Soematra/vodka-arcg3/v0.9.0-arc.1/16108/SHA256SUMS.txt",
-            "https://lucia.st.evil.example/git/Soematra/vodka-arcg3/v0.9.0-arc.1/16108/SHA256SUMS.txt",
-            "https://lucia.st@evil.example/git/Soematra/vodka-arcg3/v0.9.0-arc.1/16108/SHA256SUMS.txt",
-            "https://user:pass@lucia.st/git/Soematra/vodka-arcg3/v0.9.0-arc.1/16108/SHA256SUMS.txt",
-            "https://lucia.st:8443/git/Soematra/vodka-arcg3/v0.9.0-arc.1/16108/SHA256SUMS.txt",
-            "https://lucia.st/git/other/vodka-arcg3/v0.9.0-arc.1/16108/SHA256SUMS.txt",
-            "https://lucia.st/git/Soematra/vodka-arcg3/v0.9.0-arc.1/bad/SHA256SUMS.txt",
-            "https://lucia.st/git/Soematra/vodka-arcg3/v0.9.0-arc.1//SHA256SUMS.txt",
-            "https://lucia.st/git/Soematra/vodka-arcg3/v0.9.0-arc.1/16108/SHA256SUMS.txt/extra",
-            "https://lucia.st/git/Soematra/vodka-arcg3/v0.9.0-arc.1/16108/SHA256SUMS.txt?other",
+            "http://lucia.st/git/ZumoDePapaya/vodka-arcg3/v0.9.4-arc-b580.5/30187/SHA256SUMS.txt",
+            "https://lucia.st.evil.example/git/ZumoDePapaya/vodka-arcg3/v0.9.4-arc-b580.5/30187/SHA256SUMS.txt",
+            "https://lucia.st@evil.example/git/ZumoDePapaya/vodka-arcg3/v0.9.4-arc-b580.5/30187/SHA256SUMS.txt",
+            "https://user:pass@lucia.st/git/ZumoDePapaya/vodka-arcg3/v0.9.4-arc-b580.5/30187/SHA256SUMS.txt",
+            "https://lucia.st:8443/git/ZumoDePapaya/vodka-arcg3/v0.9.4-arc-b580.5/30187/SHA256SUMS.txt",
+            "https://lucia.st/git/other/vodka-arcg3/v0.9.4-arc-b580.5/30187/SHA256SUMS.txt",
+            "https://lucia.st/git/ZumoDePapaya/vodka-arcg3/v0.9.4-arc-b580.5/bad/SHA256SUMS.txt",
+            "https://lucia.st/git/ZumoDePapaya/vodka-arcg3/v0.9.4-arc-b580.5//SHA256SUMS.txt",
+            "https://lucia.st/git/ZumoDePapaya/vodka-arcg3/v0.9.4-arc-b580.5/30187/SHA256SUMS.txt/extra",
+            "https://lucia.st/git/ZumoDePapaya/vodka-arcg3/v0.9.4-arc-b580.5/30187/SHA256SUMS.txt?other",
         ] {
             let next = url(target);
             assert!(!allowed_redirect(&previous, &next), "{target}");
             assert!(!allowed_response_url(&next), "{target}");
         }
         for target in [
-            "https://lucia.st/git/Soematra/vodka-arcg3/v0.8.1-arc.1/14986/SHA256SUMS.txt",
-            "https://lucia.st/git/Soematra/vodka-arcg3/v0.9.0-arc.1/16105/vodka-win64.zip",
-            "https://github.com/skuza-oss/vodka/releases/download/v0.9.0-arc.1/SHA256SUMS.txt",
+            "https://lucia.st/git/ZumoDePapaya/vodka-arcg3/v0.9.4-arc-b580.4/30187/SHA256SUMS.txt",
+            "https://lucia.st/git/ZumoDePapaya/vodka-arcg3/v0.9.4-arc-b580.5/30186/vodka-win64.zip",
+            "https://github.com/skuza-oss/vodka/releases/download/v0.9.4-arc-b580.5/SHA256SUMS.txt",
         ] {
             assert!(!allowed_redirect(&previous, &url(target)), "{target}");
         }
@@ -1638,21 +1669,21 @@ mod tests {
 
     #[test]
     fn mirror_attachment_is_terminal_and_cannot_serve_metadata_or_github() {
-        let attachment = url("https://lucia.st/git/Soematra/vodka-arcg3/v0.9.0-arc.1/16108/SHA256SUMS.txt");
+        let attachment = url("https://lucia.st/git/ZumoDePapaya/vodka-arcg3/v0.9.4-arc-b580.5/30187/SHA256SUMS.txt");
         for original in [
-            "https://git.gtahub.st/api/v1/repos/Soematra/vodka-arcg3/releases/latest",
-            "https://github.com/skuza-oss/vodka/releases/download/v0.9.0-arc.1/SHA256SUMS.txt",
+            "https://git.gtahub.st/api/v1/repos/ZumoDePapaya/vodka-arcg3/releases/latest",
+            "https://github.com/skuza-oss/vodka/releases/download/v0.9.4-arc-b580.5/SHA256SUMS.txt",
         ] {
             assert!(!allowed_redirect(&[url(original)], &attachment));
         }
         let mirror =
-            url("https://git.gtahub.st/Soematra/vodka-arcg3/releases/download/v0.9.0-arc.1/SHA256SUMS.txt");
+            url("https://git.gtahub.st/ZumoDePapaya/vodka-arcg3/releases/download/v0.9.4-arc-b580.5/SHA256SUMS.txt");
         assert!(!allowed_redirect(&[mirror.clone(), attachment], &mirror));
     }
 
     #[test]
     fn redirects_check_each_hop_and_stop_at_ten() {
-        let start = url(&format!("{PAGE}/download/v0.9.0-arc.1/{ASSET_NAME}"));
+        let start = url(&format!("{PAGE}/download/v0.9.4-arc-b580.5/{ASSET_NAME}"));
         let next = url("https://git.gtahub.st/attachments/1");
         assert!(allowed_redirect(&vec![start.clone(); 10], &next));
         assert!(!allowed_redirect(&vec![start.clone(); 11], &next));

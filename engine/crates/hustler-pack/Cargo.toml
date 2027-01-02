@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 blake3.workspace = true
+enginehook-decompiler.workspace = true
+enginehook-shader-tuning.workspace = true
 hustler-pc.workspace = true
 larp-game.workspace = true
 larp-shader.workspace = true

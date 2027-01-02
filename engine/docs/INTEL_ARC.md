@@ -132,9 +132,74 @@ camera of the play they were taken from) and once at that camera's height, about
 * What is left between a benchmark and play in busy streets: play had frame generation on, which costs 2 to 4 ms of each frame, and 6,500 to 7,000 draws against some 5,700 here.
   The three roads have fewer people on them than the streets of the city's middle. (Not proven beyond that.)
 
+## What lower settings give: the preset "Potato"
+
+2 January 2027, north road of "Busy Streets" (some 6,700 draws), noon, world and camera standing still, 1920x1200, XeSS, no frame generation. All within one start of the game: the setting is switched
+while it runs, 14 to 16 s each, and compared with Max FPS before and after it (33 to 35 ms). Two such windows differ by 0.3 to 0.7 ms without any change.
+
+| Against Max FPS | ms a frame | fps |
+|---|---|---|
+| **Potato: Ultra Performance and 20% draw distance** | -6.6, -5.5; another road at night -6.0 | +7.0, +5.8; +6.6 |
+| Ultra Performance alone | -3.1 | +2.4 |
+| 20% draw distance alone | -3.3, -3.3 | +3.0, +3.2 |
+| 30% draw distance alone | -2.7, -2.4 | +2.2, +2.2 |
+
+* **Picture.** Near things are as before. Leaves and wires are blurred, and far signs have no writing, far trees and buildings less of everything. Signs beside the road and its markings stay readable.
+* Since later that day Potato also has the 23 details of "Handheld" (below), which is no preset of its own any more: the player wants the lowest there is. The numbers here are without them.
+* **Nothing beyond the noise** (-0.3 to +0.8 ms, one start each): global illumination, lighting, volumetrics and sky, all shadow options, parallax with tessellation, decals, skin, fur
+  and hair, mirrors, particles and lens, ambient light, the ray tracing shadows, mesh detail of vehicles, trees, `bvh_quality`, variable rate shading, a coarser mip bias, and the other queues off.
+  `small_cull_threshold` at 4 gave 0.6 ms once, then 0.1, 0.3 and -0.1. The other queues off: 0.65 once, then 0.05, 0.1 and 0.2.
+* **Fewer people and cars** (25% and 10% in place of 40%, with the world running): nothing, +0.2 to +1.1 ms. It takes long until those already there are gone, so a drive through the city may differ.
+* Ray tracing's lighting off gives 1.7 fps more by day ("Ray tracing by part"). It is not in the preset, as rooms look wrong without it.
+* Not measured: driving, rooms, NVIDIA and AMD.
+
+## Programs by EngineHook's translator
+
+2 January 2027. NotThatLonely's vodka-arc130v (branch `b580-full`) makes 187 compute programs with the shader translator of EngineHook 3.2, for an Arc B580, from a list made on an AMD card. Of all the ideas of the other
+Arc repositories tried here that day it is the only one that gives more than half a millisecond.
+
+**How it was found.** All of that list, and then the 207 other compute programs of 0.01 ms and more on two roads of "Busy Streets" (but for hand-written ones), ran in the place of ours, by day and at night, with the card's own clock on. Ours
+differ by 0.01 ms between two starts. Kept is what was quicker by more than that by day or at night, and slower in neither. Most were slower: the 207 together by 5.7 ms by day, `915ed81ea580a276` and `8bbcbda6008eaa37` by 1 ms each.
+
+**Then each of the 37 left alone, by its picture:** one of them at a time for 8 s in a world that stands still, and each square of 20 pixels against all pictures without it. `5cf00dc39042edaf` (0.62 ms at night) was 0.05 ms quicker and **took the light of street lamps
+away in tiles**; it is out, and it is why the whole list of arc130v must not be used here. No other showed anything, by day or night. Two that gained 0.08 ms together are out though their pictures were whole (`bad01f53f53248e5`, `2cc4c197ee29e291`): their idle lanes read group memory, which has cost cards before
+(`idle_lds_reads.rs`).
+
+Left were 34. The frame, with the engine changing between ours and these every 12 s in one start, 1920x1200, Max FPS, XeSS Performance, world standing still:
+
+| | Ours | These | ms a frame, mean and spread of eight changes | fps |
+|---|---|---|---|---|
+| day, 6,600 draws | 34.3 ms | 33.0 ms | **-1.37** (-1.05 to -1.50) | +1.2 |
+| night, 5,000 draws | 32.2 ms | 31.2 ms | **-1.01** (-0.85 to -1.10) | +1.0 |
+
+* **In the pack are 31 of them.** Three more went after this, worth some 0.06 ms: `4fb416369fc50b6e` and `9f017d9011377efa` take a sampler that is not in the engine's list (`sampler_places.rs`), so their pipelines would be compiled anew in every run
+  (only a real pack shows that, and the log names the first such program alone), and arc130v's tests keep `764ca63daec9c616` out as worse on a B580, without saying how.
+* **Between starts this cannot be seen.** The number of draws differs by 600 from start to start (who drives by), which is worth more. The first try, eight starts in turn, gave -2.5 ms by day and nothing at night; both were wrong.
+* **Picture: no loss found.** All 34 on and off in turn in six places: two highways, a street between towers by day and night, a house by day and night. In the house and the street by day no square of 20 pixels left the spread of the
+  pictures without them by more than 6 of 255; on the highways and in the street at night cars and their lamps change the pictures of either kind by more, and those were compared by eye. Standing views alone, none in motion, no water and no fight.
+* **Why they are quicker** was not looked into for each. Many are programs our translator writes without skips, with two lanes of the console in one of the card (`stripped_gone.rs`, and those with group memory); EngineHook's writes them for the 16 or 32 lanes the
+  card has.
+* **In the engine:** `render.pack`'s form `NARROW`, now with binding data of its own where it needs one (`hustler-pack`, `enginehook.rs`). Only cards with waves of 16 lanes take it; on NVIDIA and AMD nothing changes. **Shader cache:** the pack is made anew once, and on Intel
+  the 31 programs are compiled anew.
+* Not tried: pixel and mesh programs, the compute programs that do not run on these two roads, other Arc cards.
+
+**The rest of what was tried that day.** The first two within one start, changing every 12 s; the others a start each on the card's clock:
+
+| From | What | ms a frame |
+|---|---|---|
+| vodka-arc130v | our own dispatches for the ray structures overlap, as the title's do (`LARP_PC_RENDER_OVERLAP`) | **-0.36** (-0.12, -0.35, -0.50, -0.47): in |
+| vodka-arc130v, Wave 4 | rows the processor never reads are not copied back | -0.07 (+0.27 to -0.23): nothing, there are some 6 such copies of 0.2 MB a frame |
+| vodka-arc130v | nine programs for rays and light from other surfaces with 16 lanes | -0.1 on the card's clock, with 0.1 more elsewhere: nothing |
+| vodka-arc130v | its general passes for narrow programs, 105 of ours | **+2.8** on the card's clock |
+
+* `be6ce5d849d51127`, `e82463dae16a79ee` and `84eafa50504bc9ef`, which gain on a B580, take 0 to 0.16 ms here.
+* Joined lists across the engine's splits, structures made to be traced fast and layouts carried from list to list were here already.
+* arc-cointosser's newest (a queue of its own for uploads, marks for buffers) is for cards with memory of their own.
+* PotatoDarner's options are all here; GenevaBlue's gains are the smaller picture and distances ("Potato" above).
+
 ## The preset "Handheld" is no faster than Max FPS here
 
-PengVIn's Handheld (Panzanella, 868b0c8) lowers 24 options below Series S. The launcher has it as Max FPS with 23 of them (its grass distance, 0.5, would be *more* than the 0.4 that half the
+PengVIn's Handheld (Panzanella, 868b0c8) lowers 24 options below Series S. The launcher had it as Max FPS with 23 of them (now they are in "Potato") (its grass distance, 0.5, would be *more* than the 0.4 that half the
 draw distance gives). The north road of "Busy Streets", 29 December, 1920x1200, Series S, ray tracing, XeSS Performance, no frame generation, a start each, in turn:
 
 | | Max FPS | Handheld |
@@ -515,6 +580,31 @@ Lows are the mean of the slowest 1 %. In the order flown: E, V, V, E, then V and
   A first pair (20.9 and 21.1 fps) was left out for that, and as VODKA's cap was not lifted.
 * EngineHook's F10 rows for people and traffic have no effect by its own source, so the density cannot be lowered alike in both.
 * The pictures were not compared.
+
+## Where the card's time goes on "EngineHook Avenue"
+
+31 December, Arc B390, 1920x1080, Series S, XeSS Balanced (1120x624), no frame generation, no cap, draw distance and density 100 %, Fast simulation off, 5,100 to 7,500 draws. On the charger with the
+battery at 80 % and no longer charging; the card's clock at 2300 MHz. One flight each, the unchanged game first and fourth:
+
+| | Average fps | Middle frame | 1 % low |
+|---|---|---|---|
+| unchanged | 24.1, 23.9 | 41.3, 41.4 ms | 16.2, 15.5 |
+| `global_illumination_quality = low` | 26.0 | 38.0 | 16.1 |
+| `LARP_RT=no-lighting` | 26.3 | 37.8 | 18.0 |
+| `LARP_RT=off` | 27.7 | 35.6 | 18.3 |
+| `ambient_lighting_quality = low` | 24.1 | 41.1 | 16.5 |
+| `lighting_quality = low` | 24.0 | 41.5 | 16.3 |
+
+With the card's clock (`LARP_PC_RENDER_TIMES=1`, which itself slows the game: only the shares count) the queue worked 43.6 ms: 64 % computing in some 900 programs, of which the ten longest have 6.6 ms together;
+15 % draws into the six targets of the g-buffer, 10 % other draws, 4 % depth alone. In that state, against 19.7 fps:
+
+* Six shadow options at low 19.8, four of fog and haze at low 19.7: **nothing.** Draw distance 50 %: 21.3.
+* **Light from other surfaces is the largest single thing:** some 60 programs (about 7 ms by the clock of an earlier flight) take less than a third of their time without its rays, and all of them run every frame. The tracing itself is
+  a small part; most is shading and smoothing what was hit (`a53a7977fe762268`, `c519f7a7946e3702`, `2fe078146e7045ff`).
+* **Global illumination at low gives nearly as much as leaving its rays out.** What it does to rooms is in "What the options cost". Which of the things it turns down gives the time is not known.
+* No picture was compared here.
+* **A trap: a battery that is charging takes the card's watts.** At 9 to 22 % and some 42 W into it the card's clock went between 1250 and 2300 MHz (reason: power) and the same flight gave 18.9 fps, less than on
+  battery (22.8 and 23.2). Measure with the battery full or at its limit, and write the clock down.
 
 ## Open
 

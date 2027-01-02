@@ -17,6 +17,7 @@ FACES = [
     ("Heading", 800, 108),
     ("ItalicBold", 800, 112),
     ("ItalicBlack", 900, 118),
+    ("Narrow", 700, 62),
 ]
 CHARS = [*range(32, 127), *range(160, 256), *map(ord, "…‘’“”–↑↓−")]
 

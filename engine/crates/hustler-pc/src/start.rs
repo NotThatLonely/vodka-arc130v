@@ -181,7 +181,7 @@ fn set_up() -> Result<Option<usize>, String> {
         engine::install(base)?;
         settings::install(base)?;
         render::install(base, &places)?;
-        panels::install();
+        panels::install(&game.folder);
         // (Only with `LARP_SCENE`: a test's.)
         scene::install(base, image.info(), &game.temporary);
         system::install(title::BUILD, base, game)?;

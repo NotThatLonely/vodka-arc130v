@@ -3,8 +3,8 @@
 //! ([`Act`]).
 use std::time::{Duration, Instant};
 
-use larp_overlay::settings::{Control, Info, Row, Setting, Status, Tag, Target};
-use larp_overlay::{KeyHint, Limiter, Point, SettingsView, Vram};
+use larp_overlay::settings::{Control, Hint, Info, PadLook, Row, Setting, Status, Tag, Target};
+use larp_overlay::{Limiter, Point, SettingsView, Size, Vram};
 
 /// A value stands for so long before it counts: whoever goes through many of them means the last one.
 const RESTS: Duration = Duration::from_millis(400);
@@ -150,13 +150,18 @@ pub(super) struct Menu {
     hover: Option<Target>,
     drag: Option<Drag>,
     pub(super) runs: Runs,
+    /// The picture it covers, in the panel's units.
+    pub(super) size: Size,
+    /// The pad in the player's hands.
+    pub(super) pad: Option<PadLook>,
 }
 
 impl Menu {
     pub(super) fn new(leaves: Vec<Leaf>) -> Menu {
         let places = leaves.iter().map(|leaf| (leaf.first(), 0.0)).collect();
         let (changed, said, hover, drag) = (None, None, None, None);
-        Menu { leaves, leaf: 0, places, changed, listening: false, armed: false, said, hover, drag, runs: Runs::default() }
+        let (size, pad) = (larp_overlay::settings::SIZE, None);
+        Menu { leaves, leaf: 0, places, changed, listening: false, armed: false, said, hover, drag, runs: Runs::default(), size, pad }
     }
 
     /// The settings as they are by now. The player stays where they are.
@@ -437,6 +442,8 @@ impl Menu {
             None => here.and_then(|item| item.note.clone()).map(|text| Status { text, problem: false }),
         };
         let mut view = SettingsView {
+            size: self.size,
+            pad: self.pad,
             version: version.into(),
             tabs: self.leaves.iter().map(|leaf| leaf.name.into()).collect(),
             tab: self.leaf,
@@ -475,13 +482,19 @@ impl Menu {
         Setting { label: item.label.into(), control, changed: item.changed, tag: item.tag.clone() }
     }
 
-    fn hints(&self) -> Vec<KeyHint> {
-        let hint = |keys: &[&str], action: &str| KeyHint { keys: keys.iter().map(|&k| k.into()).collect(), action: action.into() };
-        let hide = hint(&["F10"], "Hide");
+    fn hints(&self) -> Vec<Hint> {
+        let hint = |action: &str, key: &str, button, does, on| Hint { action: action.into(), key: key.into(), button, does, on };
         if self.listening {
-            return vec![hint(&["Esc"], "Cancel"), hint(&["Delete"], "Clear"), hide];
+            return vec![hint("Clear", "Del", None, None, true), hint("Cancel", "Esc", Some(1), None, true)];
         }
-        vec![hint(&["\u{2191}", "\u{2193}"], "Move"), hint(&["\u{2190}", "\u{2192}"], "Change"), hint(&["Tab"], "Next tab"), hide]
+        let here = self.here();
+        let reset = here.is_some_and(|item| item.changed && !matches!(item.is, Is::Does(_) | Is::Fixed));
+        let mut hints = vec![hint("Restore default", "Del", Some(2), Some(Target::Reset), reset)];
+        if here.is_some_and(|item| matches!(item.is, Is::Key | Is::Does(_) | Is::One { look: Look::Switch, .. })) {
+            hints.push(hint("Select", "Enter", Some(0), None, true));
+        }
+        hints.push(hint("Back", "Esc", Some(1), Some(Target::Close), true));
+        hints
     }
 }
 
@@ -492,8 +505,7 @@ fn info(item: &Item) -> Info {
         Is::One { .. } | Is::Key => vec![("Applies".into(), item.applies.into()), ("Default".into(), item.usual.clone())],
         Is::Does(_) | Is::Fixed => Vec::new(),
     };
-    let reset = item.changed && !facts.is_empty();
-    Info { title: item.label.into(), notice: None, about: item.about.clone(), facts, reset }
+    Info { title: item.label.into(), notice: None, about: item.about.clone(), facts }
 }
 
 #[cfg(test)]
@@ -603,7 +615,7 @@ mod tests {
         assert_eq!(m.act(Do::Right, t), [], "only Enter begins that");
         assert_eq!(m.act(Do::Enter, t), [Act::Listen(true)]);
         assert!(m.listens() && matches!(control(&m, "Jump"), Control::Key { listening: true, .. }));
-        assert_eq!(m.view("").hints[0].action, "Cancel");
+        assert_eq!(m.view("").hints.last().unwrap().action, "Cancel");
         assert_eq!(m.heard(b'E'), [Act::Listen(false), Act::Bind { key: "Jump", to: Some(b'E') }]);
         assert!(!m.listens());
         m.act(Do::Enter, t);
@@ -675,8 +687,8 @@ mod tests {
         let switch = place(&m, |target| target == Target::Switch(2));
         m.mouse(Mouse::Down, switch, t);
         assert_eq!(control(&m, "switch"), Control::Switch(true));
-        // Back to the beginning: only what was changed has a button for that.
-        assert!(!m.view("").info.reset);
+        // Back to the beginning: only what was changed has that on offer.
+        assert!(!m.view("").hints[0].on);
         m.item().unwrap().changed = true;
         let reset = place(&m, |target| target == Target::Reset);
         assert_eq!(m.mouse(Mouse::Down, reset, t), [Act::Reset("switch")]);

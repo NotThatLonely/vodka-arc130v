@@ -120,6 +120,7 @@ void comp_main()
     {
         _67[(_189 ? 0u : _185) >> 2u] = _189 ? _191 : _187;
     }
+    GroupMemoryBarrier();
     uint _215 = min(asuint(asfloat(_47.Load<uint>((min((((_120 + 768u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u);
     uint _224 = asuint(asfloat(heap_srv_raw(_215).Load<uint>(shifted(_215, (min(1520u, 2147483584u) >> 2u) * 4 + 0))));
     uint _225 = _190 & 2047u;
@@ -1875,6 +1876,7 @@ void comp_main()
         _5111 = _5034;
         _5112 = asuint(clamp(_1423, 0.0f, 1.0f));
     }
+    GroupMemoryBarrier();
     float _5114 = _426 - _612;
     float _5115 = _420 - _614;
     uint _5120 = min((((_120 + 5696u) >> 5u) << 2u), 2147483584u);
@@ -2096,6 +2098,7 @@ void comp_main()
             heap_rwtex2d(min(asuint(asfloat(_47.Load<uint>((min((((_96 + 384u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_5364, _5365)] = asfloat(_5613).xxxx;
         }
     }
+    GroupMemoryBarrier();
     uint _5692 = _67[0u];
     if (!(256u > _5692))
     {
@@ -2167,6 +2170,7 @@ void comp_main()
         InterlockedAnd(_67[_5846], ~(65535u << _5849), _5853);
         uint _5854;
         InterlockedOr(_67[_5846], 0u << _5849, _5854);
+        GroupMemoryBarrier();
         uint _5856 = _5841 + 2050u;
         uint _5867 = ((((7u < _5802) ? 7u : _5802) | _5820) << 1u) + 2052u;
         uint _5875 = _5841 + 2036u;

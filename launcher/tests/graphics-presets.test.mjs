@@ -70,13 +70,13 @@ async function clickPreset(app, id, html = app.renderGraphicsTop({})) {
 }
 
 test('the labeled graphics buttons and search results save and restore Custom for every quality tier', async () => {
-  for (const id of ['handheld', 'max-fps', 'performance', 'balanced', 'quality']) {
+  for (const id of ['potato', 'max-fps', 'performance', 'balanced', 'quality']) {
     const app = fixture()
     app.values.draw_scale = '92%'
     const before = { ...app.values }
     const html = app.renderGraphicsTop({ budget_gb: 12, reasons: [] })
     assert.match(html, />Quality preset<\/div>\s*<div class="looks" role="radiogroup" aria-label="Quality preset">/)
-    assert.deepEqual([...html.matchAll(/data-art="([^"]+)"/g)].map(m => m[1]), ['handheld', 'max-fps', 'performance', 'balanced', 'quality'])
+    assert.deepEqual([...html.matchAll(/data-art="([^"]+)"/g)].map(m => m[1]), ['potato', 'max-fps', 'performance', 'balanced', 'quality'])
     assert.equal(html.match(/tabindex="0"/g).length, 1)
     assertCustom(html, true, false)
     await clickPreset(app, id, html)
@@ -112,17 +112,20 @@ test('hovering Custom previews the saved mix without applying it', async () => {
   assert.equal(app.values.draw_scale, '80%')
 })
 
-test('Handheld lowers its details, and another tier gives back what they were', async () => {
+test('Potato lowers its details, and another tier gives back what they were', async () => {
   const app = fixture('arc')
   await clickPreset(app, 'max-fps')
   app.values.lighting_quality = 'low'
   app.values.mirror_quality = 'high'
   const before = { ...app.values }
   assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'max-fps')
-  await clickPreset(app, 'handheld')
-  assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'handheld')
+  await clickPreset(app, 'potato')
+  assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'potato')
   assert.equal(app.values.mirror_quality, 'low')
   assert.equal(app.values.hair_quality, 'low')
+  for (const [key, value] of [['upscaler_mode', 'ultra performance'], ['draw_scale', '20%'], ['crowd_density', '40%'], ['traffic_density', '40%']]) {
+    assert.equal(app.values[key], value)
+  }
   assert.equal(app.experimentalOverrides().length, 0)
   for (const [key, value] of Object.entries(app.writes.at(-1))) {
     const line = advanced.find(([, name]) => key === name)?.[0]
@@ -135,7 +138,19 @@ test('Handheld lowers its details, and another tier gives back what they were', 
   assert.deepEqual(app.values, { ...before, pom_quality: 'high' })
 })
 
-test('all four graphics tiers preserve the console profile and personal choices on both vendors', () => {
+test('Potato leaves the console profile Pro as it was', async () => {
+  const app = fixture('arc')
+  app.applyConsoleProfile('ps5-pro')
+  await clickPreset(app, 'max-fps')
+  const before = { ...app.values }
+  await clickPreset(app, 'potato')
+  assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'potato')
+  assert.equal(app.activeConsoleProfile(), 'ps5-pro')
+  await clickPreset(app, 'max-fps')
+  assert.deepEqual(app.values, before)
+})
+
+test('the other four graphics tiers preserve the console profile and personal choices on both vendors', () => {
   for (const arch of ['blackwell', 'rdna3']) {
     const app = fixture(arch)
     app.packages = [{ id: 'streamline', status: 'Verified' }]

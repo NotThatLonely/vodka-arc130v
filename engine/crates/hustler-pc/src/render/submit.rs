@@ -37,8 +37,16 @@ use crate::d3d::err;
 
 /// The engine's queues: the one for graphics, four for dispatches alone.
 pub(crate) const QUEUES: usize = 5;
-/// Lists [`Submission::make_ahead`] makes for the graphics queue and for the others. (With lists of 256, 834 were the most seen, in a cutscene, and never more than 640.)
+/// Lists [`Submission::make_ahead`] makes for the graphics queue and for the others.
+/// With short lists (`cut < 4096`, e.g. UMA Arc B390 at 256), up to 834 were seen in cutscenes (`[1200, 640]`).
+/// With uncut lists on discrete Intel Arc (~50 lists/frame, ~63 peak in flight, 0 compute-queue lists),
+/// `[384, 64]` gives >6x headroom while reclaiming ~700 MiB of pre-filled allocator VRAM.
 const AHEAD: [usize; 2] = [1200, 640];
+const AHEAD_UNCUT: [usize; 2] = [384, 64];
+
+fn ahead_counts(uncut: bool) -> [usize; 2] {
+    if uncut { AHEAD_UNCUT } else { AHEAD }
+}
 /// How often words are looked at that no signal of a batch tells of (milliseconds).
 const LOOK: u32 = 1;
 
@@ -170,12 +178,51 @@ struct Pair {
     since: Instant,
 }
 
+/// Whether cross-queue wait elision is enabled (`LARP_SUBMIT_ELIDE`, default `true`).
+fn elide_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_SUBMIT_ELIDE")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+/// Whether to include detailed wait-elision diagnostics in [`Submission::line`] (`LARP_SUBMIT_DIAG=1`).
+fn diag_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_SUBMIT_DIAG")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
+/// Recent writes remembered per signal for transitive causal wait elision.
+const RECENT_WRITES: usize = 4;
+
+type SharedSignal = Arc<Mutex<Signal>>;
+
+/// A GPU-written 64-bit word mirrored to title memory when its batch lands.
+struct Mirror {
+    address: u64,
+    value: u64,
+    serial: u64,
+    signal: SharedSignal,
+}
+
 /// What goes out with the next call, and what is told of with the next signal.
 #[derive(Default)]
 struct Going {
     group: Vec<Option<ID3D12CommandList>>,
     ran: Vec<(usize, Vec<u64>)>,
+    writes: Vec<Mirror>,
     notes: Vec<(u64, u32)>,
+    held: Vec<Arc<ID3D12Fence>>,
+    synced: [u64; QUEUES],
+    words: HashMap<u64, SharedSignal>,
+    to_signal: Vec<(Arc<ID3D12Fence>, u64)>,
+    mapped_seen: u64,
     signalled: u64,
 }
 
@@ -186,7 +233,9 @@ struct Landing {
     back: u64,
     /// The pairs that are free again, and what was in them ([`Open::marks`]).
     ran: Vec<(usize, Vec<u64>)>,
+    writes: Vec<Mirror>,
     notes: Vec<(u64, u32)>,
+    _held: Vec<Arc<ID3D12Fence>>,
     word: Arc<Word>,
     value: u64,
 }
@@ -218,6 +267,12 @@ pub(crate) struct Counts {
     /// Lists that were begun anew when somebody wanted one, not ahead of that, and the microseconds that took.
     unready: AtomicU64,
     waited: AtomicU64,
+    /// Wait-elision and batching counters.
+    elided_dup: AtomicU64,
+    elided_done: AtomicU64,
+    elided_trans: AtomicU64,
+    coalesced_flushes: AtomicU64,
+    work_wakes: AtomicU64,
 }
 
 /// See the module.
@@ -268,9 +323,24 @@ impl Submission {
     }
 
     /// The engine's queue `which` is given a list with this in it. (It may stay here until [`Self::sent`].)
+    #[cfg(test)]
     pub(crate) fn go(&self, which: usize, orders: Vec<Order>) {
+        let mut g = lock(&self.cards[which].going);
+        self.go_orders(which, &mut g, orders);
+    }
+
+    /// Runs an entire engine ExecuteCommandLists array under one queue lock and flushes at the end.
+    pub(crate) fn go_batch(&self, which: usize, batches: impl IntoIterator<Item = Vec<Order>>) {
+        let mut g = lock(&self.cards[which].going);
+        for orders in batches {
+            self.go_orders(which, &mut g, orders);
+        }
+        self.flush(which, &mut g);
+    }
+
+    fn go_orders(&self, which: usize, g: &mut Going, orders: Vec<Order>) {
         let card = &self.cards[which];
-        let mut g = lock(&card.going);
+        let elide = elide_on();
         for order in orders {
             match order {
                 Order::Run(open) => {
@@ -287,7 +357,7 @@ impl Submission {
                             g.ran.push((open.number, open.marks));
                             self.counts.ran[which].fetch_add(1, Relaxed);
                             if let (Some(ferry), false) = (&self.mapper.ferry, open.behind.is_empty()) {
-                                self.flush(which, &mut g);
+                                self.flush(which, g);
                                 // (If that fails the device is gone, and the next call says it.)
                                 let _ = ferry.goes(&self.mapper, &card.queue, &open.behind);
                             }
@@ -296,14 +366,41 @@ impl Submission {
                     }
                 }
                 Order::Wait { address, value } => {
-                    self.flush(which, &mut g);
-                    labels::went("waits", which, address, value);
-                    self.signals.wait(&card.queue, address, value);
+                    let plan = self.signals.plan_wait(&mut g.words, which, address, value, &g.synced, elide);
+                    match plan {
+                        WaitPlan::Elided { kind, merge_vc } => {
+                            if let Some(vc) = merge_vc {
+                                merge_synced(&mut g.synced, &vc);
+                            }
+                            if !g.group.is_empty() {
+                                self.counts.coalesced_flushes.fetch_add(1, Relaxed);
+                            }
+                            match kind {
+                                ElideKind::Dup => self.counts.elided_dup.fetch_add(1, Relaxed),
+                                ElideKind::Done => self.counts.elided_done.fetch_add(1, Relaxed),
+                                ElideKind::Trans => self.counts.elided_trans.fetch_add(1, Relaxed),
+                            };
+                        }
+                        WaitPlan::Wait { signal, fence, followed, merge_vc } => {
+                            if let Some(vc) = merge_vc {
+                                merge_synced(&mut g.synced, &vc);
+                            }
+                            self.flush(which, g);
+                            labels::went("waits", which, address, value);
+                            self.signals.execute_wait(&card.queue, address, value, signal, &fence, followed);
+                            g.held.push(fence);
+                        }
+                        WaitPlan::None => {}
+                    }
                 }
                 Order::Write { address, value } => {
-                    self.flush(which, &mut g);
+                    self.flush(which, g);
+                    g.synced[which] = g.synced[which].saturating_add(1);
+                    let vc = g.synced;
                     labels::went("writes", which, address, value);
-                    self.signals.write(&card.queue, address, value);
+                    if let Some(mirror) = self.signals.write(&mut g.words, &card.queue, which, address, value, vc, &mut g.to_signal, &mut g.held) {
+                        g.writes.push(mirror);
+                    }
                 }
                 Order::Note { address, value } => g.notes.push((address, value)),
             }
@@ -311,6 +408,7 @@ impl Submission {
     }
 
     /// That was all of a call of the engine's: it goes out.
+    #[cfg(test)]
     pub(crate) fn sent(&self, which: usize) {
         self.flush(which, &mut lock(&self.cards[which].going));
     }
@@ -322,7 +420,7 @@ impl Submission {
         let queue = &self.cards[which].queue;
         let began = Instant::now();
         // (If that fails the device is gone, and the next call says it.)
-        let _ = self.mapper.before(queue);
+        let _ = self.mapper.before_known(queue, &mut g.mapped_seen);
         if let Some(clock) = clock::running() {
             clock.hands(queue, g.ran[g.ran.len() - g.group.len()..].iter().map(|r| r.0));
         }
@@ -343,18 +441,29 @@ impl Submission {
         g.signalled += 1;
         let n = g.signalled;
         labels::went("ends", which, word.address(), value);
-        let (ran, notes) = (std::mem::take(&mut g.ran), std::mem::take(&mut g.notes));
+        let ran = std::mem::take(&mut g.ran);
+        let writes = std::mem::take(&mut g.writes);
+        let notes = std::mem::take(&mut g.notes);
+        let held = std::mem::take(&mut g.held);
         let back = self.mapper.ferry.as_ref().filter(|_| which == 0).map_or(0, Ferry::sent);
-        lock(&card.landing).push_back(Landing { n, back, ran, notes, word: word.clone(), value });
+        lock(&card.landing).push_back(Landing { n, back, ran, writes, notes, _held: held, word: word.clone(), value });
         self.counts.signals.fetch_add(1, Relaxed);
         // SAFETY: the queue's own fence. (If it fails the device is gone, and the next call says it.)
         let _ = unsafe { card.queue.Signal(&card.done, n) };
     }
 
     /// The engine's processor wrote a word that a queue may wait for.
+    #[cfg(test)]
     pub(crate) fn told(&self, address: u64, value: u64) {
         labels::went("told", 0, address, value);
-        self.signals.told(&self.mapper, address, value);
+        self.signals.told(&self.mapper, address, None, value);
+    }
+
+    /// Stores `value` to `word` and publishes it under the signal lock so wait planning cannot race the CPU write.
+    pub(crate) fn told_word(&self, word: &AtomicU64, value: u64) {
+        let address = word.as_ptr() as u64;
+        labels::went("told", 0, address, value);
+        self.signals.told(&self.mapper, address, Some(word), value);
     }
 
     /// Does what waited for the card, as far as it has come. How far that is.
@@ -373,11 +482,24 @@ impl Submission {
                     }
                     landing.pop_front().expect("just seen")
                 };
-                for (pair, marks) in &l.ran {
-                    if let Some(clock) = clock::running() {
+                if let Some(clock) = clock::running() {
+                    for (pair, marks) in &l.ran {
                         clock.landed(card.kind, *pair, marks);
                     }
-                    self.give_back(*pair);
+                }
+                self.give_back_many(card.kind, &l.ran);
+                // Flush GPU-written words before trailing 32-bit notes (which may patch upper halves) and before waking the engine.
+                for m in &l.writes {
+                    let now = word(m.address);
+                    if now.is_none() {
+                        self.signals.gone.fetch_add(1, Relaxed);
+                    }
+                    let should = lock(&m.signal).mirror(m.serial, m.value, now);
+                    if should {
+                        // SAFETY: memory of the title's with a word its queues use, confirmed mapped by `word()`.
+                        unsafe { AtomicU64::from_ptr(m.address as *mut u64) }.store(m.value, Release);
+                        labels::went("in memory", 0, m.address, m.value);
+                    }
                 }
                 for &(address, value) in &l.notes {
                     if word(address & !7).is_some() {
@@ -430,6 +552,7 @@ impl Submission {
             let limit = if asked.is_err() || self.signals.any_late() { LOOK } else { INFINITE };
             // SAFETY: as above.
             unsafe { WaitForSingleObject(self.signals.wake.0, limit) };
+            self.counts.work_wakes.fetch_add(1, Relaxed);
         }
     }
 
@@ -451,8 +574,8 @@ impl Submission {
     /// Makes lists ahead, and has the driver take the memory for all that one will hold: `fill` records as much, and that never runs. Intel's
     /// driver (32.0.101.9175) loses the card at times, at addresses of its own, when a list's memory grows while the card is at work. What a
     /// list has it keeps when it begins anew.
-    pub(crate) fn make_ahead(&self, fill: impl Fn(&ID3D12GraphicsCommandList7)) -> Result<(), String> {
-        for (kind, count) in AHEAD.into_iter().enumerate() {
+    pub(crate) fn make_ahead(&self, uncut: bool, fill: impl Fn(&ID3D12GraphicsCommandList7)) -> Result<(), String> {
+        for (kind, count) in ahead_counts(uncut).into_iter().enumerate() {
             for _ in 0..count {
                 let (allocator, list) = self.make(kind)?;
                 fill(&list);
@@ -474,6 +597,25 @@ impl Submission {
             pair.kind
         };
         lock(&self.free[kind]).push(pair);
+        *lock(&self.more.0) = true;
+        self.more.1.notify_one();
+    }
+
+    fn give_back_many(&self, kind: usize, ran: &[(usize, Vec<u64>)]) {
+        if ran.is_empty() {
+            return;
+        }
+        {
+            let mut pairs = lock(&self.pairs);
+            let mut max_us = 0u64;
+            for &(idx, _) in ran {
+                let p = &mut pairs[idx];
+                (p.begun, p.sent) = (false, false);
+                max_us = max_us.max(p.since.elapsed().as_micros() as u64);
+            }
+            self.counts.longest.fetch_max(max_us, Relaxed);
+        }
+        lock(&self.free[kind]).extend(ran.iter().map(|&(idx, _)| idx));
         *lock(&self.more.0) = true;
         self.more.1.notify_one();
     }
@@ -543,12 +685,24 @@ impl Submission {
         let (open, oldest) = lock(&self.pairs).iter().filter(|p| p.begun).fold((0, Duration::ZERO), |(n, o), p| (n + 1, o.max(p.since.elapsed())));
         let mut made = [0; 2];
         lock(&self.pairs).iter().for_each(|p| made[p.kind] += 1);
+        let diag = if diag_on() {
+            format!(
+                "; elided waits: {} dup + {} done + {} trans, {} coalesced flushes, {} wakes",
+                n(&c.elided_dup),
+                n(&c.elided_done),
+                n(&c.elided_trans),
+                n(&c.coalesced_flushes),
+                n(&c.work_wakes),
+            )
+        } else {
+            String::new()
+        };
         format!(
             "lists: {} run in {} calls, on the graphics queue and the four compute queues; {:.1} ms in those calls; {} signals; {} lists made, {} begun anew only \
              when wanted, {:.1} ms; the card was \
              through with one {} ms after its beginning at the latest since the last line, {open} are begun now, the oldest {} ms ago; {} \
              never ran because the engine's list began anew, {} had none to run in, {} of the wrong kind; {}; the engine's threads waited for a queue {} times \
-             (over at once + soon + woken + not woken), {:.0} ms asleep in all",
+             (over at once + soon + woken + not woken), {:.0} ms asleep in all{diag}",
             all(&c.ran),
             all(&c.calls),
             n(&c.microseconds) as f64 / 1000.0,
@@ -649,27 +803,199 @@ impl Drop for Event {
     }
 }
 
-/// A word of the engine's, as the card has it.
-struct Signal {
-    fence: ID3D12Fence,
+fn merge_synced(dst: &mut [u64; QUEUES], src: &[u64; QUEUES]) {
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d = (*d).max(s);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ElideKind {
+    Dup,
+    Done,
+    Trans,
+}
+
+enum WaitPlan {
+    Elided { kind: ElideKind, merge_vc: Option<[u64; QUEUES]> },
+    Wait { signal: SharedSignal, fence: Arc<ID3D12Fence>, followed: bool, merge_vc: Option<[u64; QUEUES]> },
+    None,
+}
+
+#[derive(Clone, Copy)]
+enum Access {
+    Wait,
+    Write(u64),
+    Told(u64),
+}
+
+/// Active monotonic lifetime of a word at an address.
+struct Lifetime {
+    fence: Arc<ID3D12Fence>,
+    /// For a non-zero falling reset to `base`: waits `<= base` use this separate fence so they cannot rewind `fence`.
+    reset: Option<(u64, Arc<ID3D12Fence>)>,
     /// Whether somebody signals the fence as the word is written: a queue, or [`Signals::told`].
     followed: bool,
     last: u64,
+    waited: u64,
+    /// Per-queue highest value already waited for or written in this lifetime.
+    known: [Option<u64>; QUEUES],
+    /// Recent `(value, writer_queue, writer_tick)` entries for transitive causal elision.
+    recent_writes: [(u64, u8, u64); RECENT_WRITES],
+    recent_next: usize,
+    last_write_vc: Option<[u64; QUEUES]>,
 }
 
-/// A word and its fence that do not say the same yet.
+impl Lifetime {
+    fn new(fence: Arc<ID3D12Fence>, reset: Option<(u64, Arc<ID3D12Fence>)>) -> Lifetime {
+        Lifetime {
+            fence,
+            reset,
+            followed: false,
+            last: 0,
+            waited: 0,
+            known: [None; QUEUES],
+            recent_writes: [(0, 0, 0); RECENT_WRITES],
+            recent_next: 0,
+            last_write_vc: None,
+        }
+    }
+
+    fn fence_for(&self, value: u64) -> &Arc<ID3D12Fence> {
+        match &self.reset {
+            Some((base, bf)) if value <= *base => bf,
+            _ => &self.fence,
+        }
+    }
+}
+
+/// Prior lifetime fence that still had pending waits when the address was reset or reused.
+struct Outstanding {
+    fence: Arc<ID3D12Fence>,
+    through: u64,
+}
+
+/// A word of the engine's, as the card has it, scoped to monotonic lifetimes (K02).
+struct Signal {
+    current: Lifetime,
+    outstanding: Vec<Outstanding>,
+    serial: u64,
+    mirrored: u64,
+    visible: Option<u64>,
+}
+
+impl Signal {
+    fn new(fence: Arc<ID3D12Fence>) -> Signal {
+        Signal { current: Lifetime::new(fence, None), outstanding: Vec::new(), serial: 0, mirrored: 0, visible: Some(0) }
+    }
+
+    /// Detects memory reuse (title memory fell below `visible` or unmapped) or a falling write/told, rotating the lifetime cleanly.
+    fn refresh(&mut self, device: &ID3D12Device, access: Access, fell: &AtomicU64, read_now: impl FnOnce() -> Option<u64>) -> Option<bool> {
+        let reused = self.visible.is_none_or(|min| min != 0 && read_now().is_none_or(|now| now < min));
+        let falling_base = match access {
+            Access::Write(v) | Access::Told(v) if v < self.current.last => {
+                fell.fetch_add(1, Relaxed);
+                Some(v)
+            }
+            _ => None,
+        };
+        if !reused && falling_base.is_none() {
+            return Some(false);
+        }
+        // SAFETY: plain fence creation(s) on our live device.
+        let fence = Arc::new(unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.ok()?);
+        let reset = match falling_base {
+            Some(base) if base > 0 => {
+                let bf = Arc::new(unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.ok()?);
+                Some((base, bf))
+            }
+            _ => None,
+        };
+        if self.current.waited > self.current.last {
+            self.outstanding.push(Outstanding { fence: self.current.fence.clone(), through: self.current.waited });
+        }
+        self.current = Lifetime::new(fence, reset);
+        if reused {
+            self.mirrored = self.serial;
+        }
+        self.visible = Some(0);
+        Some(true)
+    }
+
+    /// Records a write/told publication into `out` (to be signalled after dropping the word lock).
+    /// Returns `(serial, newly_followed)`.
+    fn publish(&mut self, value: u64, writer: Option<(usize, [u64; QUEUES])>, out: &mut Vec<(Arc<ID3D12Fence>, u64)>) -> (u64, bool) {
+        out.clear();
+        for o in self.outstanding.drain(..) {
+            out.push((o.fence, o.through));
+        }
+        let prev = self.current.last;
+        self.current.last = prev.max(value);
+        let newly_followed = !std::mem::replace(&mut self.current.followed, true);
+        if value != 0 {
+            if let Some((base, ref bf)) = self.current.reset {
+                if value <= base {
+                    out.push((bf.clone(), value));
+                } else {
+                    if prev <= base {
+                        out.push((bf.clone(), base));
+                    }
+                    out.push((self.current.fence.clone(), value));
+                }
+            } else {
+                out.push((self.current.fence.clone(), value));
+            }
+        }
+        if let Some((which, vc)) = writer {
+            let is_reset_base = self.current.reset.as_ref().is_some_and(|(b, _)| value == *b);
+            if value > prev && !is_reset_base {
+                self.current.known[which] = Some(self.current.known[which].map_or(value, |k| k.max(value)));
+                let slot = self.current.recent_next;
+                self.current.recent_writes[slot] = (value, which as u8, vc[which]);
+                self.current.recent_next = (slot + 1) % RECENT_WRITES;
+                self.current.last_write_vc = Some(vc);
+            } else {
+                self.current.last_write_vc = None;
+            }
+        } else {
+            self.current.last_write_vc = None;
+        }
+        self.serial += 1;
+        (self.serial, newly_followed)
+    }
+
+    /// Checks whether a batched GPU write's CPU mirror is still valid to store to title memory.
+    fn mirror(&mut self, serial: u64, value: u64, now: Option<u64>) -> bool {
+        if serial <= self.mirrored {
+            return false;
+        }
+        let Some(now) = now else {
+            self.mirrored = self.serial;
+            self.visible = None;
+            return false;
+        };
+        if self.visible.is_some_and(|min| now < min) {
+            self.mirrored = self.serial;
+            self.visible = None;
+            return false;
+        }
+        self.visible = Some(self.visible.map_or(value, |v| v.max(value)));
+        true
+    }
+}
+
+/// An unfollowed word waited for by a queue whose memory is polled until it reaches `value`.
 struct Late {
     address: u64,
     value: u64,
-    fence: ID3D12Fence,
-    /// The card writes it: the memory follows the fence. Else a queue waits for one that nobody was seen to write: the fence follows the memory.
-    by_card: bool,
+    fence: Arc<ID3D12Fence>,
+    signal: SharedSignal,
 }
 
 /// The words the engine's queues wait for each other with, by address.
 struct Signals {
     device: ID3D12Device,
-    all: Mutex<HashMap<u64, Signal>>,
+    all: Mutex<HashMap<u64, SharedSignal>>,
     late: Mutex<Vec<Late>>,
     any: AtomicBool,
     wake: Event,
@@ -701,63 +1027,148 @@ impl Signals {
         })
     }
 
-    /// The word's fence, for one who writes `value` or waits (`None`); and whether anybody was seen to write it (now, or before).
-    fn fence(&self, address: u64, value: Option<u64>) -> Option<(ID3D12Fence, bool)> {
-        let mut all = lock(&self.all);
-        let s = match all.entry(address) {
-            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(e) => {
-                // SAFETY: a plain creation. (If it fails the device is gone, and the next call says it.)
-                let fence = unsafe { self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
-                e.insert(Signal { fence, followed: false, last: 0 })
+    /// Looks up or creates the per-address signal, caching the handle in the queue's local lookup map.
+    fn lookup(&self, cache: Option<&mut HashMap<u64, SharedSignal>>, address: u64) -> Option<SharedSignal> {
+        if let Some(map) = cache.as_ref()
+            && let Some(s) = map.get(&address)
+        {
+            return Some(s.clone());
+        }
+        let shared = {
+            let mut all = lock(&self.all);
+            match all.entry(address) {
+                std::collections::hash_map::Entry::Occupied(e) => e.get().clone(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    // SAFETY: a plain creation. (If it fails the device is gone, and the next call says it.)
+                    let fence = Arc::new(unsafe { self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.ok()?);
+                    e.insert(Arc::new(Mutex::new(Signal::new(fence)))).clone()
+                }
             }
         };
-        if let Some(value) = value {
-            if value < s.last {
-                self.fell.fetch_add(1, Relaxed);
+        if let Some(map) = cache {
+            map.insert(address, shared.clone());
+        }
+        Some(shared)
+    }
+
+    fn plan_wait(
+        &self,
+        cache: &mut HashMap<u64, SharedSignal>,
+        which: usize,
+        address: u64,
+        value: u64,
+        synced: &[u64; QUEUES],
+        elide: bool,
+    ) -> WaitPlan {
+        let Some(signal) = self.lookup(Some(cache), address) else { return WaitPlan::None };
+        let mut s = lock(&signal);
+        if s.refresh(&self.device, Access::Wait, &self.fell, || word(address)).is_none() {
+            return WaitPlan::None;
+        }
+        let merge_vc = if value == s.current.last { s.current.last_write_vc } else { None };
+        if elide {
+            if value == 0 {
+                return WaitPlan::Elided { kind: ElideKind::Done, merge_vc };
             }
-            s.last = value;
-            if !std::mem::replace(&mut s.followed, true) {
-                // From now on it is signalled as it is written: nothing may set it to what the memory said some time ago.
-                lock(&self.late).retain(|l| l.by_card || l.address != address);
+            if s.current.known[which].is_some_and(|k| k >= value) {
+                return WaitPlan::Elided { kind: ElideKind::Dup, merge_vc };
+            }
+            if s.current.recent_writes.iter().any(|&(w_val, w_q, w_tick)| w_tick > 0 && w_val >= value && synced[w_q as usize] >= w_tick) {
+                s.current.known[which] = Some(s.current.known[which].map_or(value, |k| k.max(value)));
+                return WaitPlan::Elided { kind: ElideKind::Trans, merge_vc };
+            }
+            if s.current.followed {
+                let fence = s.current.fence_for(value);
+                // SAFETY: plain query; reject `u64::MAX` device-removal sentinel.
+                let completed = unsafe { fence.GetCompletedValue() };
+                if completed != u64::MAX && completed >= value {
+                    s.current.known[which] = Some(s.current.known[which].map_or(value, |k| k.max(value)));
+                    return WaitPlan::Elided { kind: ElideKind::Done, merge_vc };
+                }
             }
         }
-        Some((s.fence.clone(), s.followed))
+        let fence = s.current.fence_for(value).clone();
+        let followed = s.current.followed;
+        s.current.waited = s.current.waited.max(value);
+        s.current.known[which] = Some(s.current.known[which].map_or(value, |k| k.max(value)));
+        drop(s);
+        WaitPlan::Wait { signal, fence, followed, merge_vc }
     }
 
-    fn write(&self, queue: &ID3D12CommandQueue, address: u64, value: u64) {
-        self.writes.fetch_add(1, Relaxed);
-        let Some((fence, _)) = self.fence(address, Some(value)) else { return };
-        // SAFETY: a fence that lives as long as `self`.
-        let _ = unsafe { queue.Signal(&fence, value) };
-        self.is_late(Late { address, value, fence, by_card: true });
-    }
-
-    fn wait(&self, queue: &ID3D12CommandQueue, address: u64, value: u64) {
+    fn execute_wait(&self, queue: &ID3D12CommandQueue, address: u64, value: u64, signal: SharedSignal, fence: &Arc<ID3D12Fence>, followed: bool) {
         self.waits.fetch_add(1, Relaxed);
-        let Some((fence, followed)) = self.fence(address, None) else { return };
-        // SAFETY: as above, and a plain query.
+        // SAFETY: fence lives as long as `Going`/`Landing` hold it, and a plain query.
         let there = unsafe {
-            let _ = queue.Wait(&fence, value);
-            fence.GetCompletedValue() >= value
+            let _ = queue.Wait(fence.as_ref(), value);
+            let c = fence.GetCompletedValue();
+            c != u64::MAX && c >= value
         };
-        // (One that was set once and for all is waited for again and again.)
         if !followed && !there {
             self.strange.fetch_add(1, Relaxed);
-            self.is_late(Late { address, value, fence, by_card: false });
+            self.is_late(Late { address, value, fence: fence.clone(), signal });
         }
     }
 
-    fn told(&self, mapper: &Mapper, address: u64, value: u64) {
-        self.told.fetch_add(1, Relaxed);
-        let Some((fence, _)) = self.fence(address, Some(value)) else { return };
-        // (A list that waits for the word is sent already, and is to find what the processor wrote before it: so that is said behind it, where the card
-        // fetches it.)
-        if mapper.signals(&fence, value) {
-            return;
+    fn write(
+        &self,
+        cache: &mut HashMap<u64, SharedSignal>,
+        queue: &ID3D12CommandQueue,
+        which: usize,
+        address: u64,
+        value: u64,
+        vc: [u64; QUEUES],
+        to_signal: &mut Vec<(Arc<ID3D12Fence>, u64)>,
+        held: &mut Vec<Arc<ID3D12Fence>>,
+    ) -> Option<Mirror> {
+        self.writes.fetch_add(1, Relaxed);
+        let signal = self.lookup(Some(cache), address)?;
+        let (serial, newly_followed) = {
+            let mut s = lock(&signal);
+            s.refresh(&self.device, Access::Write(value), &self.fell, || word(address))?;
+            s.publish(value, Some((which, vc)), to_signal)
+        };
+        if newly_followed {
+            let mut late = lock(&self.late);
+            late.retain(|l| l.address != address);
+            self.any.store(!late.is_empty(), Release);
         }
-        // SAFETY: as above.
-        let _ = unsafe { fence.Signal(value) };
+        for (fence, n) in to_signal.drain(..) {
+            // SAFETY: fence is pushed to `held` until the batch lands.
+            let _ = unsafe { queue.Signal(fence.as_ref(), n) };
+            held.push(fence);
+        }
+        Some(Mirror { address, value, serial, signal })
+    }
+
+    fn told(&self, mapper: &Mapper, address: u64, store_word: Option<&AtomicU64>, value: u64) {
+        self.told.fetch_add(1, Relaxed);
+        let Some(signal) = self.lookup(None, address) else { return };
+        let mut to_signal = Vec::new();
+        let newly_followed = {
+            let mut s = lock(&signal);
+            if s.refresh(&self.device, Access::Told(value), &self.fell, || word(address)).is_none() {
+                return;
+            }
+            if let Some(w) = store_word {
+                w.store(value, Release);
+            }
+            s.visible = Some(s.visible.map_or(value, |v| v.max(value)));
+            s.publish(value, None, &mut to_signal).1
+        };
+        if newly_followed {
+            let mut late = lock(&self.late);
+            late.retain(|l| l.address != address);
+            self.any.store(!late.is_empty(), Release);
+        }
+        for (fence, n) in to_signal {
+            // (A list that waits for the word is sent already, and is to find what the processor wrote before it: so that is said behind it, where the card
+            // fetches it.)
+            if mapper.signals(fence.as_ref(), n) {
+                continue;
+            }
+            // SAFETY: fence is owned here.
+            let _ = unsafe { fence.Signal(n) };
+        }
     }
 
     fn is_late(&self, l: Late) {
@@ -772,29 +1183,23 @@ impl Signals {
         self.any.load(Acquire)
     }
 
-    /// Lets memory and fences say the same.
+    /// Lets fences of unfollowed words catch up to memory.
     fn look(&self) {
         if !self.any_late() {
             return;
         }
         let mut late = lock(&self.late);
         late.retain(|l| {
-            // SAFETY: a plain query.
-            if l.by_card && unsafe { l.fence.GetCompletedValue() } < l.value {
-                return true;
-            }
             let Some(now) = word(l.address) else {
                 self.gone.fetch_add(1, Relaxed);
                 return false;
             };
-            if l.by_card {
-                // SAFETY: memory of the title's with a word its queues use, which is there.
-                unsafe { AtomicU64::from_ptr(l.address as *mut u64) }.store(l.value, Release);
-                labels::went("in memory", 0, l.address, l.value);
+            let s = lock(&l.signal);
+            if s.current.followed || !Arc::ptr_eq(&l.fence, &s.current.fence) {
                 return false;
             }
             if now >= l.value {
-                // SAFETY: nobody else signals it (see [`Self::fence`], which takes this lock).
+                // SAFETY: nobody else signals it while `!followed` and `ptr_eq` hold under `l.signal`.
                 let _ = unsafe { l.fence.Signal(now) };
             }
             now < l.value

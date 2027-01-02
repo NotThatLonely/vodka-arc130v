@@ -43,6 +43,7 @@ use super::slow;
 use super::space::{Space, Wants};
 use super::targets::Targets;
 use super::textures::{Shape, Tex, Textures};
+use super::took;
 use super::views::{BLOCK, Blocks, DrawBuffer, Mapped, NULL, SYSTEM, TITLE, Views, WORDS, short_word};
 use super::xess;
 use crate::d3d::err;
@@ -595,6 +596,14 @@ struct Cell {
 
 const EMPTY: Cell = Cell { record: 0, slot: NULL, short: 0, va: 0, known: true };
 
+/// A table upload depends on both the shader requirements and the file views that were current.
+struct UploadedWords {
+    key: WordsKey,
+    /// Numbered persistent entries and the slots they used. Draw-local views cannot change.
+    numbered: Vec<(u32, u32)>,
+    at: u64,
+}
+
 /// One of the engine's tables as it is bound now.
 #[derive(Default)]
 struct Table {
@@ -607,8 +616,7 @@ struct Table {
     cells: Vec<Cell>,
     /// A number no other content has (0: there is no table).
     stamp: u64,
-    /// The special entries, raw shift mode and location of each set of words.
-    words: Vec<(WordsKey, u64)>,
+    words: Vec<UploadedWords>,
 }
 
 impl Table {
@@ -844,8 +852,9 @@ pub(crate) struct Recorder {
     copies: CopiedRuns,
     /// How often textures went from under the views so far ([`Views::let_go_of`]): copies from before that may show one.
     went: u64,
-    /// The frame in which the piece and the block of the ring were taken.
+    /// Engine frame for table contents, counted frame for descriptor retirement.
     frame: u64,
+    ring_frame: u64,
     /// Constants copied for this list, by the title's address and size: their places in the tables' buffer.
     beside: Map<(u64, u32), (u64, u64)>,
     /// Queries that have begun in this list.
@@ -857,6 +866,8 @@ pub(crate) struct Recorder {
     bench: Option<structures::Bench>,
     /// The light under skin is being drawn, and Ray Reconstruction wants to know what it changes ([`rr::skin`]).
     skin: Option<rr::skin::Run>,
+    /// Resource keys written/read by dispatches since the last global memory barrier (`Mode::Safe`).
+    overlap: Overlap,
 }
 
 /// Reads a `T` of the context.
@@ -887,21 +898,112 @@ mod behind;
 pub(crate) mod estimate;
 use estimate::{Estimate, Role};
 
+/// Default command-list cut limit for a vendor/UMA combination:
+/// UMA Intel Arc (e.g., Arc B390) keeps `Some(256)` to avoid command-buffer growth hangs;
+/// discrete Intel Arc (e.g., Arc B580) uses uncut lists (`None` -> `u32::MAX`) paired with
+/// right-sized pre-allocated allocators (`make_ahead`), cutting command lists ~3.7x (~185 -> ~50/frame)
+/// and eliminating inter-list GPU stalls (+1.2 FPS, 0 hitches >50 ms on Arc B580).
+fn cut_default(intel: bool, uma: bool) -> Option<u32> {
+    (intel && uma).then_some(256)
+}
+
 /// How long a list of ours gets: a draw or dispatch counts 5, one of a mesh 9. Intel's driver loses the card over long ones, at addresses of its own
 /// (vodka's `LARP_LIST_CUT`, found on an Arc B390), where their memory grows in play ([`super::submit::Submission::make_ahead`]).
 fn cut() -> u32 {
     static CUT: OnceLock<u32> = OnceLock::new();
     *CUT.get_or_init(|| {
         let said = std::env::var("LARP_PC_RENDER_CUT").ok().and_then(|v| v.trim().parse::<u32>().ok());
-        said.or_else(|| super::card::intel().then_some(256)).filter(|&n| n != 0).unwrap_or(u32::MAX)
+        said.or_else(|| {
+            let intel = super::card::intel();
+            let uma = super::card::get().is_none_or(|c| super::card::is_uma(&c.device));
+            cut_default(intel, uma)
+        })
+        .filter(|&n| n != 0)
+        .unwrap_or(u32::MAX)
     })
 }
 
-/// Whether dispatches are recorded as indirect calls of one. Intel's graphics queue runs plain ones one after another, also without a barrier between
-/// them, and these beside each other. (Vodka's `LARP_DISPATCH_OVERLAP`; found by D4ZH.)
-pub(super) fn overlaps() -> bool {
-    static OVERLAPS: OnceLock<bool> = OnceLock::new();
-    *OVERLAPS.get_or_init(|| super::card::for_intel("LARP_PC_RENDER_OVERLAP"))
+/// Whether command lists are long/uncut (`cut() >= 4096`), used to right-size `make_ahead` pools.
+pub(crate) fn uncut_lists() -> bool {
+    cut() >= 4096
+}
+
+/// Maximum table entries scanned per dispatch for `Mode::Safe` overlap checks.
+const MAX_TABLE_SCAN: usize = 32;
+/// Maximum tracked UAV writes / reads between barriers before bailing out to sentinel.
+const MAX_OVERLAP_UAVS: usize = 256;
+const MAX_OVERLAP_READS: usize = 512;
+
+/// Tracks resource identities written and read between global memory barriers for `Mode::Safe`.
+#[derive(Default)]
+struct Overlap {
+    /// Resource keys written by dispatches since the last memory barrier (`[u64::MAX]` sentinel = bail out).
+    uavs: Vec<u64>,
+    /// Resource keys read by dispatches since the last memory barrier.
+    reads: Vec<u64>,
+    scan_uavs: Vec<u64>,
+    scan_reads: Vec<u64>,
+}
+
+impl Overlap {
+    #[inline]
+    fn clear(&mut self) {
+        self.uavs.clear();
+        self.reads.clear();
+    }
+
+    #[inline]
+    fn poisoned(&self) -> bool {
+        self.uavs.first() == Some(&u64::MAX)
+    }
+
+    #[inline]
+    fn poison(&mut self) -> bool {
+        self.uavs.clear();
+        self.uavs.push(u64::MAX);
+        self.reads.clear();
+        false
+    }
+
+    /// Emits `tracker` barriers into `list`, clearing overlap hazard state iff a memory barrier ran.
+    #[inline]
+    fn emit(&mut self, tracker: &mut Tracker, list: &ID3D12GraphicsCommandList7) -> bool {
+        let mem = tracker.has_pending_memory();
+        let did = tracker.emit(list);
+        if did && mem {
+            self.clear();
+        }
+        did
+    }
+
+    #[inline]
+    fn push_scan(dst: &mut Vec<u64>, key: u64) {
+        if key != 0 && !dst.contains(&key) {
+            dst.push(key);
+        }
+    }
+
+    fn record(&mut self) -> bool {
+        let raw_waw = self.scan_uavs.iter().chain(&self.scan_reads).any(|k| self.uavs.contains(k));
+        let war = self.scan_uavs.iter().any(|k| self.reads.contains(k));
+        for &uav in &self.scan_uavs {
+            if !self.uavs.contains(&uav) {
+                if self.uavs.len() >= MAX_OVERLAP_UAVS {
+                    return self.poison();
+                }
+                self.uavs.push(uav);
+            }
+        }
+        for &read in &self.scan_reads {
+            if !self.reads.contains(&read) {
+                if self.reads.len() >= MAX_OVERLAP_READS {
+                    return self.poison();
+                }
+                self.reads.push(read);
+            }
+        }
+        !(raw_waw || war)
+    }
 }
 
 impl Recorder {
@@ -921,7 +1023,7 @@ impl Recorder {
             inbox,
             said: Vec::new(),
             worked: false,
-            tracker: Tracker::default(),
+            tracker: Tracker::for_queue(compute_queue),
             tally: Tally::default(),
             sets: Default::default(),
             tables: Default::default(),
@@ -938,6 +1040,7 @@ impl Recorder {
             copies: CopiedRuns::default(),
             went: 0,
             frame: 0,
+            ring_frame: 0,
             beside: Map::default(),
             asking: Vec::new(),
             length: 0,
@@ -945,6 +1048,7 @@ impl Recorder {
             ring: (0, BLOCK),
             bench: None,
             skin: None,
+            overlap: Overlap::default(),
         })
     }
 
@@ -1053,12 +1157,14 @@ impl Recorder {
             }
         }
         self.worked = false;
-        // What is left of a piece or a block goes with its frame: some frames on it is another recorder's. (Each of the engine's: a copy shows what a
-        // view was then.)
-        let frame = r.ends.all();
-        if self.frame != frame {
-            (self.frame, self.piece.1, self.ring.1) = (frame, PIECE, BLOCK);
+        // Runs can change every engine frame. The ring only advances when older lists are through.
+        let (frame, ring_frame) = (r.ends.all(), r.views.now());
+        if self.frame != frame || self.ring_frame != ring_frame {
+            (self.frame, self.piece.1) = (frame, PIECE);
             self.copies.clear();
+        }
+        if self.ring_frame != ring_frame {
+            (self.ring_frame, self.ring.1) = (ring_frame, BLOCK);
         }
         if std::mem::replace(&mut self.went, r.views.went()) != self.went {
             self.copies.clear();
@@ -1083,30 +1189,72 @@ impl Recorder {
         self.targets_of = None;
         self.runs.clear();
         self.beside.clear();
+        self.overlap.clear();
         self.tables.iter_mut().flatten().for_each(|t| t.dirty = true);
     }
 
     /// One more thing goes into the list. `true`: into another one, as it is long enough ([`cut`]), and nothing is set there.
     fn longer(&mut self) -> bool {
         self.length += 5;
-        // (A query ends in the list it began in.)
-        let on = self.length >= cut() && self.asking.is_empty();
-        if on {
-            self.go_on();
-        }
-        on
+        // (A query ends in the list it began in, and a skin run keeps its picture's targets.)
+        let on = self.length >= cut() && self.asking.is_empty() && self.skin.is_none();
+        if on { self.go_on() } else { false }
     }
 
-    /// Goes on in another list of ours, which runs right behind the open one: what is known of textures stays so.
-    fn go_on(&mut self) {
+    /// Goes on in another list of ours, which runs right behind the open one: what is known of textures stays so
+    /// unless layout carrying is disabled (`LARP_OPT_CARRY_LAYOUTS=0`).
+    fn go_on(&mut self) -> bool {
+        if !self.asking.is_empty() || self.skin.is_some() {
+            return false;
+        }
+        if !super::layouts::carry_layouts_on() {
+            match self.r.lists.open(self.compute_queue) {
+                Ok(fresh) => {
+                    let loose = self.loose;
+                    self.end();
+                    self.loose = loose;
+                    self.fresh(fresh);
+                    self.worked = false;
+                    self.tracker.enter();
+                    return true;
+                }
+                Err(why) => {
+                    self.r.why(&why);
+                    return false;
+                }
+            }
+        }
         match self.r.lists.open(self.compute_queue) {
             Ok(fresh) => {
                 if let Some(open) = self.open.take() {
-                    self.close(open);
+                    let r = self.shared();
+                    r.views.settle();
+                    if self.worked || self.tracker.has_pending_work() {
+                        self.tracker.emit(&open.list);
+                        let read = self.tracker.written();
+                        if self.compute_queue {
+                            read.iter().for_each(|t| self.put_in_place(&open.list, t));
+                        } else {
+                            r.textures.wrote(read);
+                        }
+                        self.close(open);
+                        self.worked = false;
+                    } else {
+                        self.tally.wasted += 1;
+                        // SAFETY: a list of ours, recorded on this thread.
+                        let _ = unsafe { open.list.Close() };
+                        r.lists.waste(open);
+                    }
+                    self.overlap.clear();
+                    self.tell();
                 }
                 self.fresh(fresh);
+                true
             }
-            Err(why) => self.r.why(&why),
+            Err(why) => {
+                self.r.why(&why);
+                false
+            }
         }
     }
 
@@ -1129,18 +1277,34 @@ impl Recorder {
     /// The engine does something with its own list that ours need not end for; `closes`: it begins another one in the same segment. (The lists of a
     /// segment run one after the other, with nothing of others between.)
     pub(super) fn goes_on(&mut self, closes: bool) {
-        self.loose |= closes && self.open.is_some();
+        if self.open.is_some() {
+            let r = self.shared();
+            // Never carry an open list across an engine frame or view-ring rollover (it binds the prior frame's view heap).
+            if self.frame != r.ends.all() || self.ring_frame != r.views.now() {
+                self.end();
+                return;
+            }
+            if closes {
+                // Return bound RTV/DSV targets to Home/want: a dispatch in the next pass may read one without an explicit engine barrier.
+                self.tracker.unbind();
+                self.targets_of = None;
+                self.beside.clear();
+                self.overlap.clear();
+                self.loose = true;
+            }
+        }
     }
 
     /// Our list ends here, if one is open: it runs in front of the engine's list it was begun for.
     pub(crate) fn end(&mut self) {
         self.loose = false;
+        self.overlap.clear();
         let Some(mut open) = self.open.take() else { return };
         let r = self.shared();
         self.end_queries(&open.list);
-        let read = self.tracker.leave();
         r.views.settle();
-        if self.worked {
+        if self.worked || self.tracker.any_away_from_home() {
+            let read = self.tracker.leave();
             if let Some(clock) = clock::running() {
                 clock.mark(&mut open, clock::HOME, || "back to the layouts between lists".into());
             }
@@ -1163,6 +1327,7 @@ impl Recorder {
             let _ = unsafe { open.list.Close() };
             r.lists.waste(open);
         }
+        self.worked = false;
         self.tell();
     }
 
@@ -1209,7 +1374,13 @@ impl Recorder {
         let its = textures.rays.iter().flatten().flat_map(rr::Plan::textures);
         let all: Vec<_> = textures.needed.iter().chain(textures.besides.iter().flatten()).cloned().chain(its).collect();
         // SAFETY: the caller's.
-        unsafe { self.aside(&all, |list| record(list, &textures)) }
+        unsafe {
+            self.aside(&all, |list| {
+                let began = super::card::get().and_then(|card| took::begins(&card.device, list, took::Work::Upscaling));
+                record(list, &textures);
+                began.into_iter().for_each(|place| took::ends(list, place));
+            })
+        }
     }
 
     pub(super) fn why_not(&self, why: &str) {
@@ -1360,6 +1531,7 @@ impl Recorder {
             }
             let lights = self.program.as_ref().is_some_and(|(_, p)| p.behind == Some(rr::Behind::Skin));
             if lights || self.skin.is_some() {
+                self.tracker.mark_work();
                 self.around_skin(&self.list(), lights);
             }
             let (made, quad) = made;
@@ -1375,6 +1547,7 @@ impl Recorder {
             }
             let mut fixed = self.fixed_state(made, work);
             if role == Some(Role::MirrorSky) && fixed.is_some() && self.light_mirror(&self.list()) {
+                self.tracker.mark_work();
                 fixed = self.bind_targets().ok().and_then(|()| self.fixed_state(made, work));
             }
             let Some(work) = fixed else {
@@ -1387,11 +1560,14 @@ impl Recorder {
                 self.write_down(Pipe::Graphics, "LEFT OUT (arguments)", None, None, None);
                 return;
             }
+            if made.plan.has_uav() || made.plan.stages.is_empty() {
+                self.tracker.mark_work();
+            }
             if self.program.as_ref().is_some_and(|(_, p)| p.waits) {
                 self.tracker.memory();
             }
+            self.overlap.emit(&mut self.tracker, commands(&self.open));
             let list = commands(&self.open);
-            self.tracker.emit(list);
             let counted = if listing::on() { listing::count(list) } else { None };
             let mut drawn = true;
             let began = slow::begins();
@@ -1456,6 +1632,12 @@ impl Recorder {
                 self.write_down(pipe, "LEFT OUT (no pipeline)", None, None, None);
                 return;
             };
+            if let Some(pass) = self.program.as_ref().and_then(|(_, p)| super::unread::pass(|h| p.compute() == Some(h)))
+                && self.is_unread(pipe, pass)
+            {
+                self.write_down(pipe, "LEFT OUT (nobody reads it)", None, None, None);
+                return;
+            }
             if clock::running().is_some() || crash::on() {
                 let names = self.program.as_ref().map(|(_, p)| p.names()).unwrap_or_default();
                 self.mark(object as u64, || names.clone());
@@ -1465,12 +1647,12 @@ impl Recorder {
                 self.write_down(pipe, "LEFT OUT (arguments)", None, None, None);
                 return;
             }
-            let list = commands(&self.open);
-            self.tracker.emit(list);
+            self.overlap.emit(&mut self.tracker, commands(&self.open));
             let role = self.role();
             let nothing = role == Some(Role::Misses) && self.misses_nothing(pipe);
             if nothing || role == Some(Role::Glass) {
                 if nothing {
+                    self.tracker.mark_work();
                     self.reflect_nothing(&self.list(), pipe);
                     self.worked = true;
                 }
@@ -1478,11 +1660,19 @@ impl Recorder {
                 self.write_down(pipe, "LEFT OUT (no rays)", None, None, None);
                 return;
             }
+            self.tracker.mark_work();
             let began = slow::begins();
             match indirect {
-                None if overlaps() && self.overlapping(groups) => {}
-                None => commands(&self.open).Dispatch(groups[0], groups[1], groups[2]),
+                None => {
+                    let disjoint = super::overlap::mode() != super::overlap::Mode::Safe || self.can_overlap_plan(pipe, &made.plan);
+                    if super::overlap::wanted_safe(disjoint) {
+                        self.overlapping(groups);
+                    } else {
+                        commands(&self.open).Dispatch(groups[0], groups[1], groups[2]);
+                    }
+                }
                 Some(address) => {
+                    self.overlap.poison();
                     if !self.indirect(2, address) {
                         return;
                     }
@@ -1530,16 +1720,173 @@ impl Recorder {
         }
     }
 
-    /// A dispatch as the only one of an indirect call ([`overlaps`]). False: nothing was recorded.
-    pub(super) fn overlapping(&mut self, groups: [u32; 3]) -> bool {
+    /// A dispatch as the only one of an indirect call ([`super::overlap`]), using lock-free table upload room.
+    pub(super) fn overlapping(&mut self, groups: [u32; 3]) {
+        let (at, to) = self.room(12, 16);
         let r = self.shared();
-        let Ok((m, at)) = r.uploads.take(12, 4) else { return false };
-        // SAFETY: twelve mapped bytes that are this list's; a signature of ours; the open list.
-        unsafe {
-            ((m.cpu + at as usize) as *mut [u32; 3]).write(groups);
-            commands(&self.open).ExecuteIndirect(&r.signatures[2], 1, &m.resource, at, None, 0);
+        // SAFETY: `self.room(12, 16)` provides 12 writable bytes at 16-byte-aligned offset `at`
+        // inside `r.views.tables.resource`, retained by `r.pieces` until `Ends` retires this frame.
+        unsafe { super::overlap::execute(commands(&self.open), &r.signatures[2], &r.views.tables.resource, at, to, groups) };
+    }
+
+    unsafe fn entry_resource_info(&self, n: usize, i: usize, entry: u32) -> Option<(u64, bool)> {
+        let t = &self.tables[n][i];
+        let r = self.shared();
+        if t.run != NONE {
+            let place = t.run.saturating_add(entry);
+            if place >= TITLE {
+                return Some((0, false));
+            }
+            // SAFETY: persistent engine record table lives for the session.
+            let record = unsafe { get::<u64>(r.engine.views) } + 32 * u64::from(place);
+            let slot = r.views.of(place);
+            // SAFETY: `record` is a live persistent engine record.
+            return unsafe { r.views.resource_key(slot, 0, record) };
         }
-        true
+        let Some(&c) = t.cells.get(entry as usize) else {
+            return Some((0, false));
+        };
+        // SAFETY: `c.record` is the bound engine record for this table entry.
+        unsafe { r.views.resource_key(c.slot, c.va, c.record) }
+    }
+
+    /// Scans `plan` bindings to determine if this dispatch is disjoint from prior dispatches since the last memory barrier.
+    ///
+    /// # Safety
+    /// Caller holds the context thread for `self.ctx`, and `arguments()` succeeded for `pipe` and `plan`.
+    unsafe fn can_overlap_plan(&mut self, pipe: Pipe, plan: &Plan) -> bool {
+        if self.overlap.poisoned() {
+            return false;
+        }
+        // SAFETY: caller's contract.
+        let Some(roots) = (unsafe { pipe.roots(self.ctx) }) else {
+            return self.overlap.poison();
+        };
+        self.overlap.scan_uavs.clear();
+        self.overlap.scan_reads.clear();
+        let mut scanned = 0usize;
+        let mut scanned_tables = 0u8;
+        let r = self.shared();
+        let (_, _, shader, unordered) = pipe.values();
+
+        macro_rules! scan_entry {
+            ($slot:expr, $entry:expr, $is_uav:expr) => {
+                scanned += 1;
+                if scanned > MAX_TABLE_SCAN {
+                    return self.overlap.poison();
+                }
+                if let Some(i) = roots.table_at($slot) {
+                    // SAFETY: caller's contract.
+                    let Some((key, _)) = (unsafe { self.entry_resource_info(1, i, $entry) }) else {
+                        return self.overlap.poison();
+                    };
+                    let dst = if $is_uav { &mut self.overlap.scan_uavs } else { &mut self.overlap.scan_reads };
+                    Overlap::push_scan(dst, key);
+                }
+            };
+        }
+        macro_rules! scan_roots {
+            ($views:expr, $range:expr, $base:expr, $is_uav:expr) => {
+                let (first, count) = $range;
+                for v in $views {
+                    scanned += 1;
+                    if scanned > MAX_TABLE_SCAN {
+                        return self.overlap.poison();
+                    }
+                    let idx = v.slot.wrapping_sub(first);
+                    if idx < count {
+                        let address = r.space.title_address(ctx!(self, $base + 8 * usize::from(idx)));
+                        if address != 0 {
+                            let va = r.space.va(address);
+                            if va == 0 {
+                                return self.overlap.poison();
+                            }
+                            let dst = if $is_uav { &mut self.overlap.scan_uavs } else { &mut self.overlap.scan_reads };
+                            Overlap::push_scan(dst, va);
+                        }
+                    }
+                }
+            };
+        }
+
+        for stage in &plan.stages {
+            if !stage.structures.is_empty() || stage.heap_raw_uav != super::dxil_scan::HeapRawUav::None {
+                return self.overlap.poison();
+            }
+            for run in &stage.uavs {
+                for &(_, v) in &run.views {
+                    scan_entry!(v.slot, v.entry, true);
+                }
+            }
+            scan_roots!(&stage.root_uavs, roots.unordered, unordered, true);
+            for run in &stage.srvs {
+                for &(_, v) in &run.views {
+                    scan_entry!(v.slot, v.entry, false);
+                }
+            }
+            for v in &stage.raw_srvs {
+                scan_entry!(v.slot, v.entry, false);
+            }
+            for v in &stage.cbvs {
+                scan_entry!(v.slot, v.entry, false);
+            }
+            scan_roots!(&stage.root_srvs, roots.shader, shader, false);
+            if let Some(w) = &stage.words {
+                for &(_, from) in &w.from {
+                    if let Source::Table { slot, .. } = from {
+                        let Some(i) = roots.table_at(slot) else { continue };
+                        if scanned_tables & (1 << i) != 0 {
+                            continue;
+                        }
+                        scanned_tables |= 1 << i;
+                        let t = &self.tables[1][i];
+                        let count = if t.run != NONE {
+                            if t.layout == 0 {
+                                return self.overlap.poison();
+                            }
+                            // SAFETY: table layout lives with its program.
+                            let declared = unsafe { get::<u16>(t.layout + 8) };
+                            if declared == 0 {
+                                return self.overlap.poison();
+                            }
+                            usize::from(declared)
+                        } else {
+                            t.cells.len()
+                        };
+                        if scanned + count > MAX_TABLE_SCAN {
+                            return self.overlap.poison();
+                        }
+                        scanned += count;
+                        for entry in 0..count as u32 {
+                            // SAFETY: caller's contract.
+                            let Some((key, is_uav)) = (unsafe { self.entry_resource_info(1, i, entry) }) else {
+                                return self.overlap.poison();
+                            };
+                            let dst = if is_uav { &mut self.overlap.scan_uavs } else { &mut self.overlap.scan_reads };
+                            Overlap::push_scan(dst, key);
+                        }
+                    }
+                }
+            }
+        }
+        for &(slot, entry) in &plan.slot_entries {
+            let Some(i) = roots.table_at(slot) else { continue };
+            if scanned_tables & (1 << i) != 0 {
+                continue;
+            }
+            scanned += 1;
+            if scanned > MAX_TABLE_SCAN {
+                return self.overlap.poison();
+            }
+            // SAFETY: caller's contract.
+            let Some((key, is_uav)) = (unsafe { self.entry_resource_info(1, i, entry) }) else {
+                return self.overlap.poison();
+            };
+            let dst = if is_uav { &mut self.overlap.scan_uavs } else { &mut self.overlap.scan_reads };
+            Overlap::push_scan(dst, key);
+        }
+
+        self.overlap.record()
     }
 
     unsafe fn indirect(&mut self, kind: usize, address: u64) -> bool {
@@ -2153,10 +2500,40 @@ impl Recorder {
         }
     }
 
+    /// Checks whether a watched compute pass has unread outputs and updates its slot watch (`unread.rs`).
+    /// Never emits barriers or mutates GPU state.
+    unsafe fn is_unread(&mut self, pipe: Pipe, pass: (usize, usize)) -> bool {
+        // SAFETY: the caller's context state; `roots` and table records are live for this dispatch.
+        unsafe {
+            let Some(roots) = pipe.roots(self.ctx) else { return false };
+            for i in 0..4 {
+                self.table(pipe, 1, i, &roots);
+            }
+            let r = self.shared();
+            let mut its = Vec::new();
+            for &(slot, entry) in super::unread::entries(pass) {
+                let Some(i) = roots.table_at(slot) else { continue };
+                let record = self.cell(1, i, entry).record;
+                if let Some(pair) = r.views.texture_of_record(record) {
+                    its.push(pair);
+                }
+            }
+            let left = super::unread::leaves_out(pass, super::frames::now(), &its, &r.textures, &r.views);
+            if !left && super::unread::looks_for(pass.0) {
+                super::unread::look_for(pass.0, &[]);
+            } else if left && super::unread::names_all(pass) {
+                let slots: Vec<u32> = its.iter().flat_map(|(_, t)| r.views.slots_of(t)).collect();
+                super::unread::look_for(pass.0, &slots);
+            }
+            left
+        }
+    }
+
     /// The view in the slot is about to be read, by work that may be done only once: a texture that is on its way is waited for ([`Views::bring`]).
     /// (Entries a program names itself, nearly all of them the engine's own. What it looks up by numbers of its material comes when it comes.)
     #[inline]
     fn bring(&self, slot: u32) {
+        self.r.views.read_by_name(slot);
         if self.r.views.is_coming(slot) {
             self.r.views.bring(slot);
         }
@@ -2285,6 +2662,11 @@ impl Recorder {
         slot
     }
 
+    /// A file upload may replace the original slot before this list executes.
+    fn recorded_slot(&mut self, slot: u32) -> u32 {
+        self.shared().views.file_slot(slot, self.ring_frame, || self.ring_slots(1))
+    }
+
     /// Room in the tables' buffer: its place there and where to write.
     fn room(&mut self, bytes: u64, align: u64) -> (u64, *mut u32) {
         debug_assert!(bytes <= PIECE);
@@ -2318,6 +2700,13 @@ impl Recorder {
         let raw_on = r.views.raw_tables();
         let heap_raw = if raw_on { heap_raw_uav } else { HeapRawUav::None };
         let run = self.tables[n][i].run;
+        if n == 0 && super::unread::looks() && run != NONE {
+            for &(_, e) in &plan.slot_entries {
+                if e < TITLE - run {
+                    super::unread::named(r.views.of(run + e), super::frames::now);
+                }
+            }
+        }
         if run != NONE && plan.slot_entries.is_empty() && halves.is_empty() && (!raw_on || raw_entries.is_empty()) && heap_raw == HeapRawUav::None {
             return Some(Views::table(run, packed));
         }
@@ -2336,28 +2725,52 @@ impl Recorder {
         if run != NONE && numbers.last().is_some_and(|&(_, e)| e >= TITLE - run) {
             return why(r, "a ready table entry exceeds the view heap");
         }
+        let key = WordsKey::new(packed, numbers, halves, raw_of_table, heap_raw);
+        let table = &self.tables[n][i];
+        let cached = table.words.iter().rposition(|w| w.key == key);
+        let source = |e: u32| if run == NONE { table.cells[e as usize].slot } else { r.views.of(run + e) };
+        // Wait once, before reading the binding we will use. A ready entry can
+        // change lenders during the wait. A new draw table waits as it is built.
+        let wait_on_build = n == 1 && run == NONE && cached.is_none();
         if n == 1 {
-            for &(_, e) in numbers {
-                // SAFETY: the caller's.
-                let slot = unsafe { self.slot_of(n, i, e) };
-                self.bring(slot);
+            if run != NONE {
+                for &(_, e) in numbers {
+                    self.bring(source(e));
+                }
+            } else if let Some(index) = cached {
+                for &(e, _) in &table.words[index].numbered {
+                    self.bring(source(e));
+                }
             }
         }
-        let special = if run != NONE {
-            heap_raw != HeapRawUav::None
-                || !raw_of_table.is_empty()
-                || !halves.is_empty()
-                || numbers.iter().any(|&(_, e)| run + e < TITLE && r.views.is_short(r.views.of(run + e)))
-        } else {
-            heap_raw != HeapRawUav::None || !raw_of_table.is_empty() || !halves.is_empty() || !numbers.is_empty()
-        };
-        if run != NONE && !special {
+        let current = |slot| r.views.current_file_slot(slot, self.ring_frame);
+        if let Some(index) = cached
+            && table.words[index].numbered.iter().all(|&(e, saved)| current(source(e)) == Some(saved))
+        {
+            if n == 0 && super::unread::looks() && run == NONE {
+                for &(e, _) in &table.words[index].numbered {
+                    let s = source(e);
+                    if s < TITLE {
+                        super::unread::named(s, super::frames::now);
+                    }
+                }
+            }
+            return Some(table.words[index].at);
+        }
+        if run != NONE
+            && heap_raw == HeapRawUav::None
+            && raw_of_table.is_empty()
+            && halves.is_empty()
+            && numbers.iter().all(|&(_, e)| {
+                let slot = source(e);
+                !r.views.is_short(slot) && current(slot) == Some(slot)
+            })
+        {
             return Some(Views::table(run, packed));
         }
-        let key = WordsKey::new(packed, numbers, halves, raw_of_table, heap_raw);
-        if let Some(&(_, at)) = self.tables[n][i].words.iter().find(|w| w.0 == key) {
-            return Some(at);
-        }
+        // The old upload stays in the list. Reuse only its CPU bookkeeping.
+        let mut numbered = cached.map(|index| self.tables[n][i].words.swap_remove(index).numbered).unwrap_or_default();
+        numbered.clear();
         // SAFETY: the caller's.
         unsafe {
             let table = &self.tables[n][i];
@@ -2371,7 +2784,7 @@ impl Recorder {
             let mut short = [0; UNSAID as usize];
             let mut long = if count > UNSAID { std::mem::take(&mut self.word_scratch) } else { Vec::new() };
             let words = table_words(count, &mut short, &mut long);
-            if !special {
+            if heap_raw == HeapRawUav::None && raw_of_table.is_empty() && numbers.is_empty() && halves.is_empty() {
                 for (entry, to) in words.iter_mut().enumerate() {
                     let e = entry as u32;
                     let mut decoded = None;
@@ -2391,7 +2804,7 @@ impl Recorder {
                         if c.record == 0 {
                             return None;
                         }
-                        if want_raw && r.views.is_typed_buffer(slot) {
+                        if want_raw && r.views.is_typed_uav(slot) {
                             let twin = this.ring_slots(1);
                             return r.views.raw_twin_seen(twin, c.record).then(|| r.views.slot_word(twin, packed));
                         }
@@ -2408,22 +2821,38 @@ impl Recorder {
                             _ => None,
                         }
                     };
-                    *to = if half {
+                    if number && c.slot < TITLE {
+                        if n == 0 && super::unread::looks() {
+                            super::unread::named(c.slot, super::frames::now);
+                        }
+                        if wait_on_build {
+                            self.bring(c.slot);
+                        }
+                        let copy = self.recorded_slot(c.slot);
+                        numbered.push((e, copy));
+                        if copy != c.slot || (!half && !want_raw && heap_raw == HeapRawUav::None && c.va.is_multiple_of(256)) {
+                            *to = r.views.slot_word(copy, packed);
+                            continue;
+                        }
+                    }
+                    if half {
                         let twin = self.ring_slots(1);
                         if c.record != 0 && r.views.twin(twin, c.record) {
-                            r.views.slot_word(twin, packed)
-                        } else {
-                            r.views.slot_word(self.slot_after_cell(n, i, e, c, decoded), packed)
+                            *to = r.views.slot_word(twin, packed);
+                            continue;
                         }
-                    } else if number {
-                        let copy = if c.va % 256 != 0 { self.beside(n, i, e) } else { None };
-                        if let Some((va, size)) = copy {
-                            let slot = self.ring_slots(1);
-                            r.views.copied(slot, va, size);
-                            slot
-                        } else {
-                            let slot = self.slot_after_cell(n, i, e, c, decoded);
+                    } else if number && !c.va.is_multiple_of(256) && let Some((va, size)) = self.beside(n, i, e) {
+                        let slot = self.ring_slots(1);
+                        r.views.copied(slot, va, size);
+                        *to = slot;
+                        continue;
+                    }
+                    *to = if number || half {
+                        let slot = self.slot_after_cell(n, i, e, c, decoded);
+                        if number && !half {
                             raw_uav_twin(self, slot).unwrap_or_else(|| r.views.slot_word(slot, packed))
+                        } else {
+                            r.views.slot_word(slot, packed)
                         }
                     } else if c.short != 0 {
                         c.short
@@ -2439,7 +2868,7 @@ impl Recorder {
             if count > UNSAID && long.capacity() <= TABLE_LIMIT as usize {
                 self.word_scratch = long;
             }
-            self.tables[n][i].words.push((key, at));
+            self.tables[n][i].words.push(UploadedWords { key, numbered, at });
             Some(at)
         }
     }
@@ -2576,7 +3005,7 @@ impl Recorder {
         Some(())
     }
 
-    /// The first of the slots with a run of views: the view's own where it is one, else copies in the ring. And the bits of
+    /// The first of the slots with a run of views: a stable slot where there is one, else copies in the ring. And the bits of
     /// [`Source::RawShifts`] that belong to the raw views among them: their descriptors begin on 16 bytes, the program adds the rest.
     unsafe fn run(&mut self, n: usize, roots: &Roots, run: &Run, halves: &[(u8, u32)]) -> (u32, u32) {
         let r = self.shared();
@@ -2588,8 +3017,9 @@ impl Recorder {
             {
                 return match roots.table_at(v.slot) {
                     Some(i) => {
-                        let mut slot = self.slot_of(n, i, v.entry);
-                        self.bring(slot);
+                        let source = self.slot_of(n, i, v.entry);
+                        self.bring(source);
+                        let mut slot = self.recorded_slot(source);
                         if r.views.raw_tables() && (v.shape & 0x7f) == 11 && r.views.is_typed_buffer(slot) {
                             let (twin, record) = (self.ring_slots(1), self.cell(n, i, v.entry).record);
                             if record != 0 && r.views.raw_twin_seen(twin, record) {
@@ -2616,10 +3046,14 @@ impl Recorder {
                 &mut many
             };
             let mut shifts = 0;
+            let mut may_stream = false;
             for (place, v) in &run.views {
                 let Some(i) = roots.table_at(v.slot) else { continue };
-                let mut slot = self.slot_of(n, i, v.entry);
-                self.bring(slot);
+                let source = self.slot_of(n, i, v.entry);
+                self.bring(source);
+                let mut slot = self.recorded_slot(source);
+                // Only textures can change on the file worker. Keep caching typed and raw buffer runs.
+                may_stream |= source < TITLE && !matches!(v.shape & 0x7f, 10 | 11);
                 if halves.binary_search(&(v.slot, v.entry)).is_ok() {
                     let (twin, record) = (self.ring_slots(1), self.cell(n, i, v.entry).record);
                     if record != 0 && r.views.twin(twin, record) {
@@ -2649,7 +3083,10 @@ impl Recorder {
                 self.copies.insert(from, first);
                 first
             };
-            self.runs.remember(run.param, key, (first, shifts));
+            // A texture can arrive without changing the table stamp. CopiedRuns still matches by resolved slots.
+            if !may_stream {
+                self.runs.remember(run.param, key, (first, shifts));
+            }
             (first, shifts)
         }
     }

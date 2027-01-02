@@ -333,12 +333,6 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
-    key: 'arcUmaStreamCap',
-    label: 'Limit texture streaming (shared memory)',
-    description: 'For graphics memory that is shared with the PC: the game aims for a third of it for streamed textures, so memory stops growing until the PC slows down or crashes. Off by default. Takes effect at the next start. The Texture streaming budget (Advanced, Memory) overrides it.',
-    control: 'toggle',
-  },
-  {
     key: 'prepareMode',
     label: 'Shader preparation',
     description: 'Full prevents stutter best. Balanced is quicker. Fast skips ahead with more stutter.',

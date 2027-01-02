@@ -172,3 +172,12 @@ You are continuing a port of the VODKA game-compatibility layer (Rust, Hustler e
 - Not ported: Wave 2 (layout carry, overlap modes, indirect args; speed/correctness, not memory), `LARP_PC_ROWS_LOOKED` readback skipping, pipeline priority changes, Wave 3 shader changes (force a pack rebuild).
 - No shader impact: nothing under `shaders/replace`, `PACK` or `larp-shader` changed, so the pinned `SHADER_PACK_SHA256` stays valid.
 - Next: CI compile (`gh workflow run test-build.yml --ref main`), then measure graphics memory over 30+ minutes.
+
+## base-b580 (2027-01-02): one new base, rename only
+
+- Base is the newest B580 tree (`PACK` 11 there). The "Vodka Settings" items from the pause-menu and low-settings drops are merged in on top (pause menu rows, F10 look, Potato preset, power in watts, icon).
+- Only the rename to "Arc 130V" was done. None of our old changes are in it: no VRAM cap, no low-RAM profile, no Wave 1 or Wave 4 ports, no launcher arc switches.
+- Where both sides changed the same file, the B580 side won (pack, structures, enginehook, game.rs). The frame-generation file is the settings build's, with the B580 depth/motion keep-alive fix re-applied.
+- Lighting fix (variant A): Intel NARROW compute variants are off (`INTEL_NARROW_COMPUTE = false` in hustler-pack). The pack holds only the usual compute programs. `PACK` is "12", so the first start rebuilds the pack (about 11-15 minutes).
+- Variant B (if car lights are still blocky): also drop the mesh-stage uniform-only guard and `clean_legacy_mul` in larp-shader.
+- Not verified on hardware. Built as an artifact only, no release.

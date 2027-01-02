@@ -8,6 +8,7 @@ What runs the title on this branch. It comes from CoinTossa at tag `intel-arc-pr
 | `crates/hustler-pc` | The renderer, the system functions, the settings and the panels |
 | `crates/hustler-input`, `crates/hustler-sound` | Pad, keyboard and mouse. Sound and what it says to the pad |
 | `crates/hustler-pack` | Makes `render.pack`: the title's shaders, translated from the player's own files |
+| `crates/enginehook-*` | EngineHook's shader translator, for some compute programs on Intel Arc ([where it comes from](crates/enginehook-decompiler/NOTICE.md)) |
 | `crates/larp-*` | What Hustler shares with VODKA, in the state Hustler needs. Not the crates of the same name in `../crates` |
 | `docs` | Hustler's own documents. [INTEL_ARC.md](docs/INTEL_ARC.md) holds the measurements on Arc |
 

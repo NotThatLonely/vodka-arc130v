@@ -134,8 +134,8 @@ function lowerTier(fit: ConfigFit) {
     result = measure()
     if (result.verdict !== 'over') return edit
   }
-  // Handheld is Max FPS with the same memory use.
-  for (let i = active - 1; i >= 0 && presets[i].id !== 'handheld'; i--) {
+  // Potato is for the player to choose.
+  for (let i = active - 1; i >= 0 && presets[i].id !== 'potato'; i--) {
     for (const [key, value] of Object.entries(presets[i].settings)) {
       if (key !== 'frame_generator' && key !== 'frame_generation') edit.settings[key] = value
     }

@@ -11,7 +11,7 @@
 use std::cell::{Cell, UnsafeCell};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
@@ -533,8 +533,7 @@ impl Card for State {
         unsafe {
             let word = get::<usize>(self.base + rva::COUNTED);
             if word != 0 {
-                AtomicU64::from_ptr(word as *mut u64).store(count, Release);
-                self.lists.told(word as u64, count);
+                self.lists.told_word(AtomicU64::from_ptr(word as *mut u64), count);
             }
         }
     }

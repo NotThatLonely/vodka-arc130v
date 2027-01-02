@@ -243,14 +243,9 @@ impl Bindings {
         let slot_entries = entries(slot_views.iter().map(|&[slot, entry]| {
             if entry == EVERY_ENTRY { Err("a table read at places the program works out, as numbers of views".to_owned()) } else { Ok((byte(slot, "a table")?, entry)) }
         }))?;
-        let mut raw_entries: Vec<(u8, u32)> = srvs
-            .iter()
-            .chain(&uavs)
-            .filter(|(_, v)| (v.shape & 0x7f) == 11)
-            .map(|(_, v)| (v.slot, v.entry))
-            .collect();
-        raw_entries.sort_unstable();
-        raw_entries.dedup();
+        // `raw_entries` is reserved for `t252` bindless UAV entries populated in `pack.rs`
+        // (`RAY_COUNTER_PROGRAMS`). Space-2 `u2` raw UAVs are handled directly in `Recorder::run()`.
+        let raw_entries: Vec<(u8, u32)> = Vec::new();
         Ok(Self {
             stage,
             words,
@@ -515,6 +510,8 @@ pub(crate) mod tests {
         // Word 24 of a table is in its record 3.
         assert_eq!(b.halves, [(1, 1), (2, 3)]);
         assert_eq!(b.slot_entries, [(2, 1), (2, 4)]);
+        // Space-2 raw views (shape 11) are handled in `Recorder::run()`, not `raw_entries` (`t252`).
+        assert!(b.raw_entries.is_empty());
     }
 
     #[test]

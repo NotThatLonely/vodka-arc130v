@@ -332,6 +332,7 @@ fn scan_bitcode(bc: &[u8]) -> Option<HeapRawUav> {
     let mut fn_val_ret_void: Vec<(usize, bool)> = Vec::new();
     let mut def_fn_nargs: Vec<usize> = Vec::new();
     let mut heap_fn: Option<usize> = None;
+    let mut bind_fn: Option<usize> = None;
     let mut annot_fn: Option<usize> = None;
     let mut const_i32: Vec<(usize, u32)> = Vec::new();
     let mut const_res_props: Vec<(usize, u32)> = Vec::new();
@@ -436,6 +437,8 @@ fn scan_bitcode(bc: &[u8]) -> Option<HeapRawUav> {
                                 let name_ops = &ops[1..];
                                 if name_ops.len() == 26 && name_ops.iter().copied().zip(*b"dx.op.createHandleFromHeap").all(|(a, b)| a == u64::from(b)) {
                                     heap_fn = Some(vid);
+                                } else if name_ops.len() == 29 && name_ops.iter().copied().zip(*b"dx.op.createHandleFromBinding").all(|(a, b)| a == u64::from(b)) {
+                                    bind_fn = Some(vid);
                                 } else if name_ops.len() == 20 && name_ops.iter().copied().zip(*b"dx.op.annotateHandle").all(|(a, b)| a == u64::from(b)) {
                                     annot_fn = Some(vid);
                                 }
@@ -469,6 +472,7 @@ fn scan_bitcode(bc: &[u8]) -> Option<HeapRawUav> {
     let mut has_heap_raw_uav = false;
     let mut has_heap_typed_uav = false;
     let mut heap_handles: Vec<usize> = Vec::new();
+    let mut bind_handles: Vec<usize> = Vec::new();
     let mut f_const_i32: Vec<(usize, u32)> = Vec::new();
     let mut f_const_res_props: Vec<(usize, u32)> = Vec::new();
 
@@ -477,6 +481,7 @@ fn scan_bitcode(bc: &[u8]) -> Option<HeapRawUav> {
         let mut abbrevs = bi.for_block(12);
         let mut cur_vid = mod_val_idx + def_fn_nargs.get(fidx).copied().unwrap_or(0);
         heap_handles.clear();
+        bind_handles.clear();
         f_const_i32.clear();
         f_const_i32.extend_from_slice(&const_i32);
         f_const_res_props.clear();
@@ -526,19 +531,27 @@ fn scan_bitcode(bc: &[u8]) -> Option<HeapRawUav> {
                         };
                         if fn_id == Some(heap_fn) {
                             heap_handles.push(cur_vid);
+                        } else if bind_fn.is_some() && fn_id == bind_fn {
+                            bind_handles.push(cur_vid);
                         } else if fn_id == Some(annot_fn) && ops.len() >= arg_start + 3 {
-                            if let (Some(h_vid), Some(p_vid)) = (cur_vid.checked_sub(ops[arg_start + 1] as usize), cur_vid.checked_sub(ops[arg_start + 2] as usize))
-                                && heap_handles.binary_search(&h_vid).is_ok()
-                                && let Ok(pi) = f_const_res_props.binary_search_by_key(&p_vid, |&(id, _)| id)
-                            {
-                                let w0 = f_const_res_props[pi].1;
-                                if w0 & 0x1000 != 0 {
-                                    match w0 & 0xFF {
-                                        11 => has_heap_raw_uav = true,
-                                        10 => has_heap_typed_uav = true,
-                                        _ => {}
-                                    }
-                                    if has_heap_raw_uav && has_heap_typed_uav {
+                            if let (Some(h_vid), Some(p_vid)) = (cur_vid.checked_sub(ops[arg_start + 1] as usize), cur_vid.checked_sub(ops[arg_start + 2] as usize)) {
+                                let from_heap = heap_handles.binary_search(&h_vid).is_ok();
+                                let from_bind = bind_handles.binary_search(&h_vid).is_ok();
+                                // Fail closed on PHI/SELECT-derived handles in functions that also fetch from the heap.
+                                if from_heap || (!heap_handles.is_empty() && !from_bind) {
+                                    if let Ok(pi) = f_const_res_props.binary_search_by_key(&p_vid, |&(id, _)| id) {
+                                        let w0 = f_const_res_props[pi].1;
+                                        if w0 & 0x1000 != 0 {
+                                            match w0 & 0xFF {
+                                                11 => has_heap_raw_uav = true,
+                                                10 => has_heap_typed_uav = true,
+                                                _ => {}
+                                            }
+                                            if has_heap_raw_uav && has_heap_typed_uav {
+                                                return Some(HeapRawUav::RawAndTyped);
+                                            }
+                                        }
+                                    } else if from_heap {
                                         return Some(HeapRawUav::RawAndTyped);
                                     }
                                 }

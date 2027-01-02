@@ -35,6 +35,7 @@ const INIT_INVERTED_DEPTH: u32 = 1 << 0;
 const HUDLESS_COLOR: u32 = 0;
 const DEPTH: u32 = 1;
 const MOTION: u32 = 2;
+const UNTIL_NEXT_PRESENT: u32 = 0;
 const ONLY_NOW: u32 = 1;
 const UI_MODE_BACKBUFFER_HUDLESS: u32 = 4;
 const LOG_WARNING: u32 = 2;
@@ -130,6 +131,7 @@ struct Api {
     xell_sleep_mode: unsafe extern "C" fn(Handle, *const SleepParams) -> i32,
     xell_sleep: unsafe extern "C" fn(Handle, u32) -> i32,
     xell_marker: unsafe extern "C" fn(Handle, u32, u32) -> i32,
+    xell_destroy: unsafe extern "C" fn(Handle) -> i32,
 }
 
 impl Api {
@@ -161,22 +163,27 @@ impl Api {
             xell_sleep_mode: f!(xell, c"xellSetSleepMode"),
             xell_sleep: f!(xell, c"xellSleep"),
             xell_marker: f!(xell, c"xellAddMarkerData"),
+            xell_destroy: f!(xell, c"xellDestroyContext"),
         })
     }
 }
 
-/// How many pictures are shown to one of the engine's, if the player wants more than that one.
-fn asked() -> Option<u32> {
-    static ASKED: OnceLock<Option<u32>> = OnceLock::new();
-    *ASKED.get_or_init(|| {
-        let given = std::env::var("LARP_XESS_FG").ok().and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse().ok());
-        let each = given.or_else(|| crate::settings::pictures_each(crate::settings::XESS)).filter(|n| (2..=HIGHEST).contains(n))?;
-        if !super::xess::answers() {
-            tracing::warn!("XeSS frame generation needs XeSS as the upscaler, and stays off");
-            return None;
-        }
-        Some(each)
-    })
+/// How many pictures are to be shown to one of the engine's now, if the player wants more than that one.
+pub(super) fn asked() -> Option<u32> {
+    static GIVEN: OnceLock<Option<u32>> = OnceLock::new();
+    let given = *GIVEN.get_or_init(|| std::env::var("LARP_XESS_FG").ok().and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse().ok()));
+    let each = given.or_else(|| crate::settings::pictures_each(crate::settings::XESS)).filter(|n| (2..=HIGHEST).contains(n))?;
+    if !super::xess::answers() {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::warn!("XeSS frame generation needs XeSS as the upscaler, and stays off"));
+        return None;
+    }
+    Some(each)
+}
+
+/// Whether it can be switched on and off while the game runs. (Not where the window's buffers are Streamline's.)
+pub(crate) fn switches() -> bool {
+    super::xess::answers() && !super::streamline::proxied()
 }
 
 /// Somebody makes pictures between the engine's: this module, or DLSS ([`super::framegen`]). Or goes over them ([`super::neural`],
@@ -185,9 +192,9 @@ fn wanted() -> bool {
     asked().is_some() || super::framegen::on() || super::neural::on() || super::warp::wanted()
 }
 
-/// Whether what the frames leave is counted: also while nobody wants it, where somebody may from one frame to the next (DLSS 5).
+/// Whether what the frames leave is counted: also while nobody wants it, where somebody may from one frame to the next (this module, DLSS 5).
 fn counted() -> bool {
-    wanted() || super::dlss::there()
+    wanted() || super::xess::answers()
 }
 
 // ---- What a frame leaves for its present --------------------------------------------------------------------------------------------------
@@ -209,7 +216,7 @@ pub(super) struct Input {
 
 /// The copies, one pair after the other. The card comes to a frame's copy, its present and the next frame's copy in that order, on one queue; so there
 /// need only be more pairs than frames that are recorded and not presented.
-const PAIRS: usize = 4;
+const PAIRS: usize = 6;
 
 #[derive(Default)]
 struct Frames {
@@ -389,7 +396,7 @@ pub(crate) fn each() -> u32 {
     EACH.load(Relaxed).max(super::streamline::shown_each()).max(1)
 }
 
-/// What presents with Intel's swap chain. It lasts as long as the process: the chain is Intel's, and so is what paces it.
+/// What presents with Intel's swap chain, until [`Generator::retire`].
 pub(super) struct Generator {
     api: Api,
     fg: Handle,
@@ -397,7 +404,21 @@ pub(super) struct Generator {
     /// The number the present goes by.
     id: u32,
     enabled: bool,
+    /// Keeps the last 2 tagged `[depth, motion]` copies alive across `Present` (`UNTIL_NEXT_PRESENT`).
+    kept_inputs: VecDeque<[ID3D12Resource; 2]>,
+    /// The most pictures between two that the card offers.
+    most: u32,
+    /// How many to one of the engine's were asked for last.
+    each: u32,
+    /// The limit was to be raised for it ([`limit`]).
+    raised: bool,
     meter: Meter,
+}
+
+impl Drop for Generator {
+    fn drop(&mut self) {
+        self.kept_inputs.clear();
+    }
 }
 
 // SAFETY: used under the screen's lock, by one thread at a time.
@@ -479,15 +500,15 @@ fn fed<T>(f: impl FnOnce() -> T) -> T {
     })
 }
 
-/// Intel's swap chain for a window, where one is wanted. Without it the window has a plain one, and the log says why.
+/// Intel's swap chain for a window, which shows `each` pictures to one of the engine's. Without it the window has a plain one, and the log says why.
 pub(super) fn chain(
     factory: &IDXGIFactory2,
     device: &ID3D12Device,
     queue: &ID3D12CommandQueue,
     window: HWND,
     desc: &DXGI_SWAP_CHAIN_DESC1,
+    each: u32,
 ) -> Option<(IDXGISwapChain3, Generator)> {
-    let each = asked()?;
     BEGINS.store(true, Relaxed);
     let made = fed(|| make(factory, device, queue, window, desc, each));
     BEGINS.store(false, Relaxed);
@@ -504,8 +525,8 @@ fn make(
 ) -> Result<(IDXGISwapChain3, Generator), String> {
     let api = Api::load()?;
     let (mut xell, mut fg): (Handle, Handle) = (null_mut(), null_mut());
-    // SAFETY: a live device, and places for the contexts. (On an error they are left behind: the process has one try.)
-    unsafe {
+    // SAFETY: a live device, and places for the contexts.
+    let made = (|| unsafe {
         went("its latency library", (api.xell_create)(device.as_raw(), &mut xell))?;
         went("its latency library's mode", (api.xell_sleep_mode)(xell, &SleepParams { minimum_interval_us: 0, bits: 1 }))?;
         went("a context", (api.create)(device.as_raw(), &mut fg))?;
@@ -513,7 +534,7 @@ fn make(
             // The first context loads the driver's copy of the library. The limit says how large a context is, so the one in use is made after it.
             match limit::raise(HIGHEST - 1) {
                 Ok(()) => {
-                    (api.destroy)(fg);
+                    (api.destroy)(std::mem::replace(&mut fg, null_mut()));
                     went("a context", (api.create)(device.as_raw(), &mut fg))?;
                 }
                 Err(why) => tracing::warn!(why, "XeSS frame generation: 5x and 6x are not to be had, 4x at the most"),
@@ -547,13 +568,49 @@ fn make(
         let between = (each - 1).min(can.max_supported_interpolations);
         went("how many between two", (api.set_interpolated)(fg, between))?;
         tracing::info!("XeSS frame generation: {}x of {each}x wanted; the card offers {}x", between + 1, can.max_supported_interpolations + 1);
-        let it = Generator { api, fg, xell, id: 1, enabled: false, meter: Meter::new(Instant::now()) };
-        (it.api.xell_sleep)(xell, it.id);
-        Ok((chain, it))
+        Ok((chain, can.max_supported_interpolations))
+    })();
+    // SAFETY: contexts that live. On an error they go for good, so that the window is free for a plain swap chain.
+    unsafe {
+        match made {
+            Ok((chain, most)) => {
+                let it = Generator { api, fg, xell, id: 1, enabled: false, kept_inputs: VecDeque::with_capacity(3), most, each, raised: each > INTEL_HIGHEST, meter: Meter::new(Instant::now()) };
+                (it.api.xell_sleep)(xell, it.id);
+                Ok((chain, it))
+            }
+            Err(why) => {
+                [(fg, api.destroy), (xell, api.xell_destroy)].into_iter().filter(|(it, _)| !it.is_null()).for_each(|(it, destroy)| _ = destroy(it));
+                Err(why)
+            }
+        }
     }
 }
 
 impl Generator {
+    /// Whether it can show so many without being made anew.
+    pub(super) fn reaches(&self, each: u32) -> bool {
+        self.raised || each <= INTEL_HIGHEST
+    }
+
+    /// From the next present on it shows `each` to one of the engine's, or as many as there can be.
+    pub(super) fn shows(&mut self, each: u32) {
+        if std::mem::replace(&mut self.each, each) != each {
+            let between = (each - 1).min(self.most);
+            self.enable(false);
+            // SAFETY: a context that lives, and a count within what it offers.
+            let code = unsafe { (self.api.set_interpolated)(self.fg, between) };
+            tracing::info!(code, "XeSS frame generation: {}x of {each}x wanted now", between + 1);
+        }
+    }
+
+    /// It goes, and its pacing with it. The card is through with every present, and nobody has the swap chain or a buffer of it any more.
+    pub(super) fn retire(self) {
+        // SAFETY: contexts that live, for the last time; the one that asks for the other goes first.
+        let codes = unsafe { [(self.api.destroy)(self.fg), (self.api.xell_destroy)(self.xell)] };
+        EACH.store(0, Relaxed);
+        tracing::info!(?codes, "XeSS frame generation: its swap chain is gone");
+    }
+
     fn enable(&mut self, on: bool) {
         if std::mem::replace(&mut self.enabled, on) != on {
             // SAFETY: a context that lives.
@@ -573,9 +630,9 @@ impl Generator {
             self.meter.without += 1;
             return self.enable(false);
         };
-        let of = |kind, resource: &ID3D12Resource, size| ResourceData {
+        let of = |kind, resource: &ID3D12Resource, size, validity| ResourceData {
             kind,
-            validity: ONLY_NOW,
+            validity,
             base: [0; 2],
             size,
             resource: resource.as_raw(),
@@ -591,14 +648,23 @@ impl Generator {
             reset_history: u32::from(input.reset || !self.enabled),
             frame_render_time: 0.0,
         };
-        let all = [of(DEPTH, &input.depth, input.size), of(MOTION, &input.motion, input.size), of(HUDLESS_COLOR, picture, size)];
+        let all = [
+            of(DEPTH, &input.depth, input.size, UNTIL_NEXT_PRESENT),
+            of(MOTION, &input.motion, input.size, UNTIL_NEXT_PRESENT),
+            of(HUDLESS_COLOR, picture, size, ONLY_NOW),
+        ];
         // SAFETY: a context that lives and an open list; the copies live on, and the present keeps the picture until the list has run.
         let tagged = unsafe {
             all.iter()
                 .try_for_each(|one| went("a frame's texture", (self.api.tag_resource)(self.fg, list.as_raw(), self.id, one)))
                 .and_then(|()| went("a frame's camera", (self.api.tag_constants)(self.fg, self.id, &constants)))
         };
-        if let Err(why) = &tagged {
+        if tagged.is_ok() {
+            self.kept_inputs.push_back([input.depth, input.motion]);
+            while self.kept_inputs.len() > 2 {
+                self.kept_inputs.pop_front();
+            }
+        } else if let Err(why) = &tagged {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| tracing::warn!("XeSS frame generation: {why}; such a frame is shown as it is (said once)"));
         }

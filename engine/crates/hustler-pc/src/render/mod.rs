@@ -67,6 +67,7 @@ mod met;
 pub(crate) mod neural;
 mod objects;
 mod on256;
+mod overlap;
 mod pace;
 mod passes;
 pub mod pictures;
@@ -102,8 +103,10 @@ pub(crate) mod targets;
 pub(crate) mod textures;
 mod tick;
 mod tokens;
+pub(crate) mod took;
 mod trial;
 mod turns;
+mod unread;
 pub(crate) mod xefg;
 pub(crate) mod xess;
 pub(crate) mod views;
@@ -161,9 +164,9 @@ pub(crate) fn card_memory() -> u64 {
     card::get().map_or(0, |card| card.memory)
 }
 
-/// Whether the card shares the PC's memory with the processor (an integrated one). False if there is no card yet.
-pub(crate) fn card_is_uma() -> bool {
-    card::get().is_some_and(|card| card::is_uma(&card.device))
+/// Whether the card is part of the processor.
+pub(crate) fn card_within() -> bool {
+    card::get().is_some_and(|card| card.within)
 }
 
 /// What the game has of the card's memory, and what Windows gives it.

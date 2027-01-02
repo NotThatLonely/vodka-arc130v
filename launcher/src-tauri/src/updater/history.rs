@@ -8,12 +8,12 @@ const FIRST_PAIRED_BUILD: &str = "0.4.15";
 /// A release tag of this fork: the upstream version it is based on, then its own number.
 pub(super) fn stable(tag: &str) -> Option<SemVer> {
     let version = parse_semver(tag)?;
-    let build: u32 = version.pre.strip_prefix("arc.")?.parse().ok()?;
-    (tag == format!("v{}.{}.{}-arc.{build}", version.major, version.minor, version.patch)).then_some(version)
+    let build: u32 = version.pre.strip_prefix("arc-b580.")?.parse().ok()?;
+    (tag == format!("v{}.{}.{}-arc-b580.{build}", version.major, version.minor, version.patch)).then_some(version)
 }
 
 fn rollback_version(tag: &str) -> Result<SemVer> {
-    let version = stable(tag).context("Choose a release tag such as v0.8.1-arc.1")?;
+    let version = stable(tag).context("Choose a release tag such as v0.9.4-arc-b580.5")?;
     ensure!(
         version >= parse_semver(FIRST_PAIRED_BUILD).unwrap()
             && version < parse_semver(CURRENT_RELEASE).context("Invalid launcher version")?,
@@ -220,38 +220,38 @@ mod tests {
     #[test]
     fn accepts_only_canonical_paired_older_versions() {
         for tag in [
-            "0.5.0-arc.1",
-            "v0.5-arc.1",
-            "v00.5.0-arc.1",
-            "V0.5.0-arc.1",
-            "v0.5.0-arc.1 ",
-            "v0.5.0-arc.1/../",
-            "v0.5.0-arc.1+local",
+            "0.5.0-arc-b580.1",
+            "v0.5-arc-b580.1",
+            "v00.5.0-arc-b580.1",
+            "V0.5.0-arc-b580.1",
+            "v0.5.0-arc-b580.1 ",
+            "v0.5.0-arc-b580.1/../",
+            "v0.5.0-arc-b580.1+local",
             "v0.5.0",
             "v0.5.1-beta",
-            "v0.4.14-arc.1",
-            "v999.0.0-arc.1",
+            "v0.4.14-arc-b580.1",
+            "v999.0.0-arc-b580.1",
             &format!("v{CURRENT_RELEASE}"),
         ] {
             assert!(rollback_version(tag).is_err(), "{tag}");
         }
-        assert!(rollback_version("v0.8.1-arc.1").is_ok());
+        assert!(rollback_version("v0.8.1-arc-b580.1").is_ok());
     }
 
     #[test]
     fn this_build_is_newer_than_older_arc_releases_and_older_than_the_next() {
         assert!(stable(&format!("v{CURRENT_RELEASE}")).is_some());
         assert!(!is_newer(CURRENT_RELEASE, CURRENT_RELEASE));
-        assert!(!is_newer(CURRENT_RELEASE, "0.8.1-arc.9"));
-        assert!(is_newer(CURRENT_RELEASE, &format!("{CURRENT_VERSION}-arc.10")));
-        assert!(is_newer("0.9.0-arc.2", "0.9.0-arc.10"));
+        assert!(!is_newer(CURRENT_RELEASE, "0.8.1-arc-b580.9"));
+        assert!(is_newer(CURRENT_RELEASE, &format!("{CURRENT_VERSION}-arc-b580.10")));
+        assert!(is_newer("0.9.4-arc-b580.5", "0.9.4-arc-b580.10"));
     }
 
     #[test]
     fn history_excludes_incomplete_drafts_and_duplicates_and_sorts_numerically() {
         let mut input: Vec<_> = [
-            "v0.5.0-arc.2", "v0.5.0-arc.10", "v0.5.0-arc.2", "v0.4.10-arc.1", "v0.5.1-arc.1",
-            "v0.5.2-arc.1", "v0.5.3-arc.1", "v0.5.4-arc.1", "v0.5.5",
+            "v0.5.0-arc-b580.2", "v0.5.0-arc-b580.10", "v0.5.0-arc-b580.2", "v0.4.10-arc-b580.1", "v0.5.1-arc-b580.1",
+            "v0.5.2-arc-b580.1", "v0.5.3-arc-b580.1", "v0.5.4-arc-b580.1", "v0.5.5",
         ]
         .map(fixture)
         .into();
@@ -264,15 +264,15 @@ mod tests {
                 .into_iter()
                 .map(|i| i.latest_version)
                 .collect::<Vec<_>>(),
-            ["0.5.0-arc.10", "0.5.0-arc.2"]
+            ["0.5.0-arc-b580.10", "0.5.0-arc-b580.2"]
         );
     }
 
     #[test]
     fn release_must_match_requested_tag_and_all_urls() {
-        let tag = "v0.5.0-arc.1";
+        let tag = "v0.5.0-arc-b580.1";
         assert!(info(fixture(tag), Some(tag)).is_ok());
-        assert!(info(fixture(tag), Some("v0.5.0-arc.2")).is_err());
+        assert!(info(fixture(tag), Some("v0.5.0-arc-b580.2")).is_err());
         let mut bad = fixture(tag);
         bad.assets[1].browser_download_url =
             format!("https://git.gtahub.st/skuza/vodka/releases/download/{tag}/{CHECKSUMS_NAME}");
@@ -292,10 +292,10 @@ mod tests {
         for word in [0xfeef04bdu32, 0x10000, 5, 0, 5, 0] {
             exe.extend(word.to_le_bytes());
         }
-        verify_pair("v0.5.0-arc.1", core, &exe).unwrap();
-        assert!(verify_pair("v0.5.1-arc.1", core, &exe).is_err());
+        verify_pair("v0.5.0-arc-b580.1", core, &exe).unwrap();
+        assert!(verify_pair("v0.5.1-arc-b580.1", core, &exe).is_err());
         exe[20] = b'f';
-        assert!(verify_pair("v0.5.0-arc.1", core, &exe).is_err());
+        assert!(verify_pair("v0.5.0-arc-b580.1", core, &exe).is_err());
         assert!(build_stamp(b"MZ...VODKA-BUILD-ID:dev;").is_err());
     }
 
@@ -303,17 +303,17 @@ mod tests {
     fn missing_or_null_title_and_notes_use_the_release_tag() {
         for nullable in [false, true] {
             let mut json = serde_json::json!({
-                "tag_name":"v0.5.0-arc.1", "draft":false, "prerelease":false,
-                "html_url":format!("{PAGE}/tag/v0.5.0-arc.1")
+                "tag_name":"v0.5.0-arc-b580.1", "draft":false, "prerelease":false,
+                "html_url":format!("{PAGE}/tag/v0.5.0-arc-b580.1")
             });
             if nullable {
                 json["name"] = serde_json::Value::Null;
                 json["body"] = serde_json::Value::Null;
             }
             let mut release: Release = serde_json::from_value(json).unwrap();
-            release.assets = fixture("v0.5.0-arc.1").assets;
+            release.assets = fixture("v0.5.0-arc-b580.1").assets;
             let result = info(release, None).unwrap();
-            assert_eq!(result.release_name, "v0.5.0-arc.1");
+            assert_eq!(result.release_name, "v0.5.0-arc-b580.1");
             assert_eq!(result.notes, "");
         }
     }

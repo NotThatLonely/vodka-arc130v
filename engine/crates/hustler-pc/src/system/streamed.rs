@@ -21,8 +21,6 @@ const LARGE: u64 = 61_442;
 const ORDERS: usize = 21;
 /// How much of what came back keeps its memory for those who come next: Windows takes its time to give some and to take it.
 const KEPT: usize = 256 << 20;
-/// The same in the low-RAM profile ([`crate::low_ram`]).
-const KEPT_LOW_RAM: usize = 16 << 20;
 /// How often in a row a list may be refused before the thread that asks waits for something to come back, and how long it does. (It asks again at
 /// once, and those who would give something back have to get their turn.)
 const PATIENCE: u32 = 16;
@@ -339,7 +337,7 @@ impl Pool {
             at,
             pages,
             free: Free::new(pages),
-            kept: Kept::new(pages, ((if crate::low_ram() { KEPT_LOW_RAM } else { KEPT }) / PAGE) as u32),
+            kept: Kept::new(pages, (KEPT / PAGE) as u32),
             blocks: BTreeMap::new(),
             shared: BTreeMap::new(),
             room: std::array::from_fn(|_| std::array::from_fn(|_| BTreeSet::new())),
@@ -628,18 +626,12 @@ extern "system" fn begin(bytes: usize, _memory: usize) -> bool {
         let budget = figures.budget.load(Relaxed);
         // The engine shows less detail of what matters least of a kind that is over its budget. The pool itself stays as large as it is: what has to
         // be there, such as a map or a phone, comes out of it too, and has nobody to make room for it.
-        let target = asked.and_then(|asked| asked.target);
-        if let Some(target) = target.filter(|&target| target < budget) {
+        if let Some(target) = asked.and_then(|asked| asked.target).filter(|&target| target < budget) {
             for i in 0..10 {
                 let share = figure(place::SHARES + 8 * i);
                 share.store(lowered(share.load(Relaxed), target, budget), Relaxed);
             }
             tracing::info!("streamed memory: the engine aims for {} MiB, in a pool of {} MiB", target >> 20, budget >> 20);
-        } else if let Some(target) = target {
-            // (A target that is not below the pool changes nothing; saying so shows why a setting seemed to do nothing.)
-            tracing::info!("streamed memory: a target of {} MiB is not below the pool of {} MiB, so nothing is lowered", target >> 20, budget >> 20);
-        } else {
-            tracing::info!("streamed memory: no target is asked for; the pool is {} MiB", budget >> 20);
         }
         let awaited = asked.map_or((|_, _| false) as fn(usize, usize) -> bool, |asked| asked.awaited);
         POOL.set(Mutex::new(Pool::new(at, bytes, figures, awaited))).is_ok()

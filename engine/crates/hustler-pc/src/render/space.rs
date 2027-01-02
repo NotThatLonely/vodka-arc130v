@@ -845,6 +845,15 @@ impl Space {
         }
     }
 
+    /// The other way round: where the processor has a title address of the arena.
+    #[inline]
+    pub(crate) fn processors_address(&self, a: u64) -> u64 {
+        match self.arena.get() {
+            Some(b) if a.wrapping_sub(b.address) < b.len => b.cpu + (a - b.address),
+            _ => a,
+        }
+    }
+
     /// The engine is done with a stretch of memory the processor reads too: the card is to see it ([`Cached::written_back`]). `false`: it is
     /// memory of another kind, where the card sees everything as soon as it is written.
     ///

@@ -43,7 +43,8 @@ try {
             'test', '--locked', '--lib',
             '-p', 'larp-core', '-p', 'larp-loader', '-p', 'larp-formats', '-p', 'larp-deflate', '-p', 'larp-opus',
             '-p', 'larp-shader', '-p', 'larp-game', '-p', 'larp-ultrawide',
-            '-p', 'hustler-input', '-p', 'hustler-sound', '-p', 'hustler-pack'
+            '-p', 'hustler-input', '-p', 'hustler-sound', '-p', 'hustler-pack',
+            '-p', 'enginehook-decompiler', '-p', 'enginehook-shader-tuning'
         )
         # The renderer's tests share the addresses below 2 GiB of one process.
         Invoke-Check $cargo @('test', '--locked', '--lib', '-p', 'hustler-pc', '--', '--test-threads=1')

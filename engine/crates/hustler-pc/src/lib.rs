@@ -26,29 +26,3 @@ pub mod settings;
 pub mod start;
 pub mod system;
 pub mod title;
-
-/// The PC's physical memory in bytes (0 if Windows does not say).
-pub(crate) fn physical_memory() -> u64 {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    // SAFETY: a plain question; the structure says how large it is.
-    unsafe {
-        let mut all: MEMORYSTATUSEX = std::mem::zeroed();
-        all.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
-        if GlobalMemoryStatusEx(&mut all) == 0 { 0 } else { all.ullTotalPhys }
-    }
-}
-
-/// The low-RAM profile: what is kept in ordinary memory for the next who may want it (pipelines, reads, staged textures) is kept in smaller amounts.
-/// A card that shares memory with the processor has only what the processor leaves it, so on a PC with little memory every kept megabyte counts twice.
-/// On by itself below 20 GiB; `LARP_LOW_RAM=1` or `0` says it in its place.
-pub(crate) fn low_ram() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("LARP_LOW_RAM").as_deref().map(str::trim) {
-        Ok("1" | "on" | "true" | "yes") => true,
-        Ok("0" | "off" | "false" | "no") => false,
-        _ => {
-            let memory = physical_memory();
-            memory != 0 && memory < 20 << 30
-        }
-    })
-}

@@ -15,7 +15,9 @@ pub mod first_person;
 mod instance_list;
 pub(crate) mod jobs;
 mod latency;
+pub(crate) mod looked_at;
 pub(crate) mod order;
+mod pause_menu;
 pub mod rain;
 mod rain_range;
 mod ranges;
@@ -100,10 +102,14 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         if let Err(why) = reflections::install(base) {
             tracing::warn!("{why}: reflections are as the engine has them");
         }
+        if let Err(why) = pause_menu::install(base) {
+            tracing::warn!("{why}: the pause menu is without our settings and Quit Game");
+        }
         reflection_tiles::install(base, hooks)?;
         requests::install(base)?;
         uploads::install(base)?;
         shared_shader::install(base)?;
+        looked_at::install(base)?;
     }
     // (Ends of the game players met, kept from happening.)
     record_guard::install(crate::title::BUILD, base);

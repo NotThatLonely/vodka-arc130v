@@ -3,6 +3,8 @@
 use larp_overlay::perf::{Cpu, FrameGeneration, Full, Lows, Pipelines};
 use larp_overlay::{Limiter, PerfView, Vram};
 
+use super::power::Watts;
+
 /// The numbers. Whatever is not known has no line.
 #[derive(Clone, Default, Debug)]
 pub(super) struct Figures {
@@ -23,8 +25,13 @@ pub(super) struct Figures {
     pub(super) card_memory: Option<[u64; 2]>,
     /// How busy the processor is: with the game, with everything.
     pub(super) processor: Option<[f32; 2]>,
+    /// What the processor's cores, the graphics in its chip and all of that chip draw.
+    pub(super) watts: Watts,
     /// Ordinary memory: what the game has, what there is in the PC, and what is left with the file it is put away to.
     pub(super) memory: Option<[u64; 3]>,
+    /// The card's time of a frame for making it larger, and for the pictures between it and the one before.
+    pub(super) upscaling: Option<f32>,
+    pub(super) between: Option<f32>,
     /// Pipelines: those there are, and those that are being made.
     pub(super) pipelines: [u64; 2],
 }
@@ -92,6 +99,11 @@ impl Figures {
                 let [ram, ram_total, _] = self.memory.unwrap_or_default();
                 Box::new(Full {
                     gpu_percent: self.card,
+                    cpu_watts: self.watts[0],
+                    gpu_watts: self.watts[1],
+                    chip_watts: self.watts[2],
+                    upscale_ms: self.upscaling,
+                    generation_ms: self.between,
                     cpu: self.processor.map(|[own, pc]| Cpu { own, pc, busiest_thread: None }),
                     ram,
                     ram_total,
@@ -181,11 +193,13 @@ mod tests {
         assert_eq!((simple.fps, simple.version.as_str(), simple.full), (Some(50.0), "1.2.3", None));
         assert!(simple.frame_generation.is_none() && simple.render.is_none() && simple.limiter.is_none());
         (f.each, f.card, f.card_memory) = (Some(4), Some(97.4), Some([9 * GB, 10 * GB]));
+        f.watts = [Some(8.3), None, Some(28.0)];
         (f.processor, f.memory, f.pipelines) = (Some([41.6, 55.0]), Some([13 * GB, 32 * GB, 9 * GB]), [1200, 3]);
         let view = f.view(true, "");
         let full = view.full.clone().unwrap();
         assert_eq!(view.frame_generation.as_ref().map(|g| (g.ratio, g.fps)), Some((4.0, 200.0)));
         assert_eq!((full.gpu_percent, full.ram, full.ram_total, full.pipelines.making), (Some(97.4), 13 * GB, 32 * GB, 3));
+        assert_eq!((full.cpu_watts, full.gpu_watts, full.chip_watts), (Some(8.3), None, Some(28.0)));
         assert_eq!((full.vram.map(|v| (v.used, v.budget)), full.cpu.map(|c| c.own)), (Some((9 * GB, 10 * GB)), Some(41.6)));
         // It can be drawn, also without a single number.
         for view in [view, Figures::default().view(true, ""), Figures::default().view(false, "")] {

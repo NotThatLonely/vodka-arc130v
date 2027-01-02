@@ -250,6 +250,7 @@ extern "system" fn create(
         WHOLE.store(whole, Release);
         *lock(&SCREEN) = its_screen(window);
         WINDOW.store(window as isize, Release);
+        super::icon::give(window);
         // (By this the launcher knows which of the program's windows it asks to close.)
         // SAFETY: as above.
         unsafe { SetPropA(window, c"larp.wndproc".as_ptr().cast(), std::ptr::without_provenance_mut(1)) };

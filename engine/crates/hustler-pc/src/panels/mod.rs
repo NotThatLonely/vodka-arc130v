@@ -4,6 +4,7 @@
 //! A thread of its own has them. It hears keys and mouse from the window, reads the pads while the menu is open, does what the player wants, and
 //! paints a panel anew when something on it has changed. The renderer asks with every picture what lies over it: a look at one number as long as
 //! nothing does.
+mod art;
 mod catalog;
 pub(crate) mod compiling;
 mod controls;
@@ -12,8 +13,10 @@ mod load;
 mod menu;
 mod page;
 mod paint;
+mod power;
 pub(crate) mod waiting;
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -21,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use hustler_input::{mnk, pad};
 use larp_game::settings::When;
-use larp_overlay::settings::Tag;
+use larp_overlay::settings::{PadLook, Tag};
 use larp_overlay::{Picture, Point, Size, Theme};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -29,6 +32,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::render::took::{self, Work};
 use crate::{render, settings};
 use figures::Figures;
 use load::Load;
@@ -45,10 +49,17 @@ pub(crate) struct Pane {
 
 /// The menu is open.
 static OPEN: AtomicBool = AtomicBool::new(false);
+/// ... from the game's pause menu, which has a row of its own to quit: the page for that is left out.
+static FROM_PAUSE: AtomicBool = AtomicBool::new(false);
 /// ... and the next key or button of the mouse is for a control.
 static LISTENS: AtomicBool = AtomicBool::new(false);
 /// How much there is of the figures: none, one number, how fast the game runs, all.
 static FIGURES: AtomicU8 = AtomicU8::new(0);
+/// Whether all of them are shown, with the card's times.
+pub(crate) fn shows_all() -> bool {
+    FIGURES.load(Relaxed) == 3
+}
+
 /// How far down they reach in the middle of the picture's top, in thousandths of its height: a card that comes there goes below them.
 static BELOW: AtomicU32 = AtomicU32::new(0);
 /// The size of the pictures the panels lie over: width, height.
@@ -81,9 +92,14 @@ fn tell(event: Event) {
 }
 
 /// Begins the thread that has the panels. Without it there are none, and the game runs as well.
-pub fn install() {
+pub fn install(game: &Path) {
     let (say, heard) = channel();
-    match std::thread::Builder::new().name("pc-panels".into()).spawn(move || Panels::default().run(&heard)) {
+    let game = game.to_owned();
+    let run = move || {
+        art::show(&game);
+        Panels::default().run(&heard);
+    };
+    match std::thread::Builder::new().name("pc-panels".into()).spawn(run) {
         Ok(_) => _ = THREAD.set(say),
         Err(e) => tracing::warn!("panels: there are none: {e}"),
     }
@@ -105,7 +121,19 @@ pub(crate) fn figures(much: u8) {
 /// Opens the menu, or closes it: the key for that, or the two buttons of a pad.
 pub fn toggle() {
     if THREAD.get().is_some() {
+        if !open() {
+            FROM_PAUSE.store(false, Relaxed);
+        }
         OPEN.fetch_xor(true, Relaxed);
+        tell(Event::Changed);
+    }
+}
+
+/// Opens the menu for the row "Vodka-Arc130V Settings" of the game's pause menu.
+pub(crate) fn open_settings() {
+    if THREAD.get().is_some() && !open() {
+        FROM_PAUSE.store(true, Relaxed);
+        OPEN.store(true, Relaxed);
         tell(Event::Changed);
     }
 }
@@ -351,7 +379,7 @@ fn leaves() -> Vec<Leaf> {
         }
         Leaf { name: tab.name, lines }
     };
-    catalog::TABS.iter().map(leaf).chain([game()]).collect()
+    catalog::TABS.iter().map(leaf).chain((!FROM_PAUSE.load(Relaxed)).then(game)).collect()
 }
 
 /// The value an option has by now, if that is known.
@@ -422,13 +450,12 @@ impl Fit {
         Fit { at: place([0, 1].map(|i| picture[i].saturating_sub(own[i]))), scale }
     }
 
-    /// The menu: in the middle, as it was made for a picture of 1600 by 900.
-    fn menu([width, height]: [u32; 2], part: f32) -> Fit {
-        let size = larp_overlay::settings::SIZE;
-        let base = (width as f32 / 1600.0).min(height as f32 / 900.0);
-        let margin = 24.0 * base;
-        let scale = (base * part).min((width as f32 - margin) / size.width).min((height as f32 - margin) / size.height);
-        Fit::at([width, height], size, scale, |free| free.map(|n| n / 2))
+    /// The menu covers the picture. `part`: how large everything on it is. And the picture's size in its units.
+    fn menu(picture: [u32; 2], part: f32) -> (Fit, Size) {
+        let least = larp_overlay::settings::SIZE;
+        let [width, height] = picture.map(|side| side.max(1) as f32);
+        let scale = (width / least.width).min(height / least.height) * part;
+        (Fit { at: [0, 0], scale }, Size::new(width / scale, height / scale))
     }
 
     /// The figures, at the edge: 0 to 2 along the top from left to right, 3 to 5 along the bottom.
@@ -472,6 +499,11 @@ impl Fit {
 fn theme() -> &'static Theme {
     static THEME: OnceLock<Theme> = OnceLock::new();
     THEME.get_or_init(|| Theme::parse(&std::env::var("LARP_OVERLAY_THEME").unwrap_or_default()))
+}
+
+/// A pad's buttons, as they are printed on it.
+fn look(playstation: Option<bool>) -> Option<PadLook> {
+    playstation.map(|sony| if sony { PadLook::PlayStation } else { PadLook::Xbox })
 }
 
 /// VODKA's version, as `vodka.exe` says it.
@@ -549,6 +581,7 @@ impl Panels {
         let mut menu_changed = another;
         if open() && self.menu.is_none() {
             let mut menu = Menu::new(leaves());
+            menu.pad = look(hustler_input::playstation_pad(false));
             if let Some(first) = settings::trouble().or_else(|| mnk::trouble().into_iter().next()) {
                 menu.tells(first);
             }
@@ -580,6 +613,7 @@ impl Panels {
                         }
                     }
                     Event::Key { vk, again } => {
+                        menu.pad = None;
                         if let Some(what) = wanted(vk, again) {
                             acts.extend(menu.act(what, now));
                             menu_changed = true;
@@ -588,6 +622,10 @@ impl Panels {
                     Event::Mouse(what, at) if !menu.listens() => {
                         if let Some(fit) = self.fit {
                             acts.extend(menu.mouse(what, fit.point(picture, at), now));
+                            // (Afterwards: what it points at may move with the names of the buttons.)
+                            if !matches!(what, Mouse::Moves) {
+                                menu.pad = None;
+                            }
                             menu_changed = true;
                         }
                     }
@@ -603,6 +641,7 @@ impl Panels {
                 acts.extend(mnk::take_rebind_mouse_vk().map(|vk| menu.heard(vk)).unwrap_or_default());
             }
             if let Some(what) = self.pads.read(Pads::buttons(&hustler_input::pads_now()), now) {
+                menu.pad = look(hustler_input::playstation_pad(true));
                 // (No button of a pad can be a key.)
                 let what = if menu.listens() { menu.heard(0x1b) } else { menu.act(what, now) };
                 acts.extend(what);
@@ -634,7 +673,8 @@ impl Panels {
             self.next = Some(now + Self::FIGURES);
             let mut numbers = Figures::of_frames(&render::frames::last_minute());
             numbers.each = Some(render::xefg::each()).filter(|&n| n > 1);
-            self.load.fill(&mut numbers, now);
+            (numbers.upscaling, numbers.between) = (took::ms(Work::Upscaling), took::ms(Work::Between));
+            self.load.fill(&mut numbers, now, much == 3);
             self.painted[1] = (much > 0).then(|| {
                 let mut view = numbers.view(much == 3, version());
                 view.minimal = much == 1;
@@ -644,7 +684,12 @@ impl Panels {
                 pane(view.draw_with_opacity(&theme().for_opacity(covers), fit.scale, covers), fit.at)
             });
             if let Some(menu) = &mut self.menu {
-                let runs = Runs { fps: numbers.rate(), memory: numbers.memory_of_card(), limiter: numbers.limiter() };
+                // (The game waits behind its pause menu: how it runs says nothing there.)
+                let runs = if FROM_PAUSE.load(Relaxed) {
+                    Runs::default()
+                } else {
+                    Runs { fps: numbers.rate(), memory: numbers.memory_of_card(), limiter: numbers.limiter() }
+                };
                 menu_changed |= menu.runs != runs;
                 menu.runs = runs;
             }
@@ -654,12 +699,15 @@ impl Panels {
         let top = self.painted[1].as_ref().filter(|_| part("panel_position") as u32 == 1);
         BELOW.store(top.map_or(0, |pane| (pane.at[1] + pane.size[1]) * 1000 / picture[1].max(1)), Relaxed);
         if menu_changed {
-            self.painted[0] = self.menu.as_ref().map(|menu| {
-                let fit = Fit::menu(picture, part("menu_scale"));
-                if !menu.drags() || self.fit.is_none() {
-                    self.fit = Some(fit);
-                }
-                pane(menu.view(version()).draw_with_opacity(&theme().for_opacity(opacity()), fit.scale, opacity()), fit.at)
+            self.painted[0] = self.menu.as_mut().map(|menu| {
+                // (While the mouse pulls at something, all stays where it is, its own size too.)
+                let fit = self.fit.filter(|_| menu.drags() && !another).unwrap_or_else(|| {
+                    let (fit, size) = Fit::menu(picture, part("menu_scale"));
+                    menu.size = size;
+                    fit
+                });
+                self.fit = Some(fit);
+                pane(menu.view(version()).draw(theme(), fit.scale), fit.at)
             });
         }
         let panes: Vec<_> = self.painted.iter().rev().flatten().cloned().collect();
@@ -753,6 +801,17 @@ mod tests {
         assert_eq!(menu.act(Do::Enter, now), [Act::Told(QUIT)]);
     }
 
+    #[test]
+    fn from_the_pause_menu_there_is_everything_but_the_end() {
+        let names = |from_pause| {
+            FROM_PAUSE.store(from_pause, Relaxed);
+            leaves().iter().map(|leaf| leaf.name).collect::<Vec<_>>()
+        };
+        let (settings, all) = (names(true), names(false));
+        assert_eq!((settings.len(), all.last()), (catalog::TABS.len(), Some(&"Game")));
+        assert_eq!(settings, all[..settings.len()]);
+    }
+
     /// Every option that does something here is on the menu, once, and with a choice of its own for each step.
     #[test]
     fn the_catalogue_has_every_option_once() {
@@ -803,13 +862,25 @@ mod tests {
         assert!(fixed.is == Is::Fixed && fixed.value == "62%" && fixed.about.contains("LARP_CROWD_DENSITY"), "{fixed:?}");
     }
 
+    #[test]
+    fn the_menu_covers_every_picture() {
+        for picture in [[1280, 720], [1280, 800], [1920, 1200], [2560, 1080], [5120, 1440], [3840, 2160], [1024, 768]] {
+            for part in [0.75, 1.0, 1.15] {
+                let (fit, size) = Fit::menu(picture, part);
+                let mut menu = Menu::new(vec![game()]);
+                menu.size = size;
+                let drawn = menu.view("").draw(theme(), fit.scale);
+                assert_eq!((fit.at, [drawn.width, drawn.height]), ([0, 0], picture), "{part}");
+                assert!(drawn.alpha.iter().all(|&a| a == 255), "nothing shows through");
+                let middle = fit.point(picture, [0.5, 0.5]);
+                assert!((middle.x - size.width / 2.0).abs() < 0.01 && (middle.y - size.height / 2.0).abs() < 0.01);
+            }
+        }
+    }
+
     /// The numbers are those the engine before this one had.
     #[test]
     fn the_panels_lie_where_they_always_have() {
-        let menu = Fit::menu([1920, 1200], 1.0);
-        assert_eq!((menu.scale, menu.at), (1.2, [324, 222]));
-        assert_eq!(menu.point([1920, 1200], [0.5, 0.5]), Point::new(530.0, 315.0));
-        assert!(Fit::menu([1280, 720], 1.15).scale < 1.0, "it fits");
         let size = Size::new(280.0, 100.0);
         let places = [0, 1, 2, 3, 4, 5].map(|place| Fit::edge([1920, 1080], size, 1.0, place));
         assert!((places[0].scale - 0.96).abs() < 1e-5);

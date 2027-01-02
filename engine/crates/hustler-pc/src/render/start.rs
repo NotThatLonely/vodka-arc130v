@@ -151,7 +151,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     super::libraries::device_is(made.address());
     let r = Arc::new(Renderer::new(&device, engine, space, textures, views.clone(), programs, lists.clone())?);
     if super::card::for_intel("LARP_PC_RENDER_LISTS_AHEAD") {
-        lists.make_ahead(|list| r.fill(list))?;
+        lists.make_ahead(super::recorder::uncut_lists(), |list| r.fill(list))?;
     }
     let thread = |name: String, f: Box<dyn FnOnce() + Send>| {
         std::thread::Builder::new().name(name).spawn(f).map(drop).map_err(|e| format!("PC renderer: a thread: {e}"))

@@ -314,6 +314,9 @@ enum Keep {
     File(FileTexture),
 }
 
+/// A file view has been published and needs a copy on first use.
+const UNCOPIED: u64 = 1;
+
 /// How long work that is done only once waits for a texture whose bytes are on their way ([`Views::bring`]).
 const BRING: Duration = Duration::from_millis(50);
 
@@ -450,10 +453,16 @@ pub(crate) struct Views {
     shows: Box<[Mutex<HashMap<u32, Shown>>]>,
     /// Views of textures of ours nothing was done with so far, by the object: their slots show nothing.
     unborn: Mutex<Map<usize, Vec<Unborn>>>,
+    /// Zero for other views, UNCOPIED or the frame and ring slot of the current file view.
+    file_copies: Box<[AtomicU64]>,
+    /// Preserve descriptors on identical file arrivals (`LARP_FILE_DESCRIPTOR_REUSE=1|0`, default `1`).
+    reuse_file_descriptors: bool,
     /// Counts each slot's writes: what a thread brings for an older one is let go.
     turns: Box<[AtomicU32]>,
     /// Which slots wait for a texture of the files ([`COMING`]). Whoever writes one has [`Places::making`] of the slot.
     waits: Box<[AtomicU8]>,
+    /// Last frame (low 32 bits) a persistent slot was read by name (`unread.rs`).
+    read: Box<[AtomicU32]>,
     keeps: Box<[Mutex<HashMap<u32, Keep>>]>,
     /// What was written over, until no list reads it.
     old: Mutex<VecDeque<(u64, Keep)>>,
@@ -531,8 +540,11 @@ impl Views {
             described: Samplers::new(super::card::aniso_point_mip(device)),
             shows: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
             unborn: Mutex::default(),
+            file_copies: (0..TITLE).map(|_| AtomicU64::new(0)).collect(),
+            reuse_file_descriptors: file_descriptor_reuse(std::env::var("LARP_FILE_DESCRIPTOR_REUSE").ok().as_deref()),
             turns: (0..TITLE).map(|_| AtomicU32::new(0)).collect(),
             waits: (0..TITLE).map(|_| AtomicU8::new(0)).collect(),
+            read: (0..TITLE).map(|_| AtomicU32::new(0)).collect(),
             keeps: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
             old: Mutex::new(VecDeque::new()),
             frame: AtomicU64::new(0),
@@ -1004,6 +1016,7 @@ impl Views {
         if Self::of_ring(slot) {
             return 0;
         }
+        self.file_copies[slot as usize].store(0, Release);
         let mut shard = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
         let turn = self.turns.get(slot as usize).map_or(0, |t| t.fetch_add(1, Relaxed) + 1);
         if let Some(w) = self.waits.get(slot as usize) {
@@ -1358,6 +1371,103 @@ impl Views {
         (v.form == Form::Raw).then(|| (v.address + u64::from(v.shift), v.bytes() - u64::from(v.shift)))
     }
 
+    /// Resource identity key for dispatch overlap disjointness checks (`Some((0, _))` = null/unbound,
+    /// `None` = unknown/unbacked resource requiring bail-out; bit 63 distinguishes textures from buffer GPU VAs).
+    ///
+    /// # Safety
+    /// As [`Self::read`].
+    pub(crate) unsafe fn resource_key(&self, slot: u32, va: u64, record: u64) -> Option<(u64, bool)> {
+        let slot_fallback = |va_fallback: u64| -> (u64, bool) {
+            if slot != u32::MAX && slot != NULL {
+                let v = self.va(slot);
+                if v != 0 {
+                    return (v, self.is_typed_uav(slot));
+                }
+                let shard = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(keep) = shard.get(&slot) {
+                    return match keep {
+                        Keep::Ours(tex) => ((1u64 << 63) | u64::from(tex.id), false),
+                        Keep::File(tex) => {
+                            let raw = windows::core::Interface::as_raw(tex.resource()) as u64;
+                            ((1u64 << 63) | (1u64 << 62) | (raw & ((1u64 << 62) - 1)), false)
+                        }
+                    };
+                }
+            }
+            (va_fallback, false)
+        };
+        if record == 0 {
+            return Some(slot_fallback(va));
+        }
+        // SAFETY: the caller's.
+        let Some(says) = (unsafe { self.read(record) }) else {
+            return Some(slot_fallback(0));
+        };
+        match says {
+            Says::Constant { address, size } => {
+                if address == 0 || size == 0 {
+                    Some((0, false))
+                } else {
+                    let k = self.space.va(self.space.title_address(address));
+                    (k != 0).then_some((k, false))
+                }
+            }
+            Says::Shader { resource, desc } | Says::Unordered { resource, desc } => {
+                let unordered = matches!(says, Says::Unordered { .. });
+                match resource.what() {
+                    None => Some((0, unordered)),
+                    Some(What::Buffer { address, bytes }) => {
+                        let words = desc.unwrap_or_else(|| whole_buffer(bytes, unordered));
+                        let addr = self.space.title_address(address);
+                        match decode::buffer(&words, unordered, addr) {
+                            Ok(v) => {
+                                let k = self.space.va(v.address + u64::from(v.shift));
+                                (k != 0).then_some((k, unordered))
+                            }
+                            Err(Why::Nothing | Why::Empty) => Some((0, unordered)),
+                            Err(_) => None,
+                        }
+                    }
+                    Some(What::Texture { address, .. }) => {
+                        if let Some(tex) = self.textures.get(resource.object) {
+                            Some(((1u64 << 63) | u64::from(tex.id), unordered))
+                        } else if unordered {
+                            None
+                        } else {
+                            let tag = if files::is_handle(address) { address } else { resource.object as u64 };
+                            Some(((1u64 << 63) | (1u64 << 62) | (tag & ((1u64 << 62) - 1)), false))
+                        }
+                    }
+                }
+            }
+            Says::Placed { unordered, resource, desc } => {
+                let address = self.space.title_address(u64::from(desc[10]) | u64::from(desc[11]) << 32);
+                if resource[0] == D3D12_RESOURCE_DIMENSION_BUFFER.0 as u32 {
+                    if address == 0 {
+                        return Some((0, unordered));
+                    }
+                    let words: [u32; 10] = desc[..10].try_into().ok()?;
+                    match decode::buffer(&words, unordered, address) {
+                        Ok(v) => {
+                            let k = self.space.va(v.address + u64::from(v.shift));
+                            (k != 0).then_some((k, unordered))
+                        }
+                        Err(Why::Nothing | Why::Empty) => Some((0, unordered)),
+                        Err(_) => None,
+                    }
+                } else if address == 0 {
+                    Some((0, unordered))
+                } else if let Some(obj) = self.textures.target_at(address).or_else(|| self.textures.copied_at(address)) {
+                    self.textures.get(obj).map(|tex| ((1u64 << 63) | u64::from(tex.id), unordered))
+                } else if unordered {
+                    None
+                } else {
+                    Some(((1u64 << 63) | (1u64 << 62) | (address & ((1u64 << 62) - 1)), false))
+                }
+            }
+        }
+    }
+
     /// The bytes a view shows, whatever its kind and format: their address and number. None of a texture.
     ///
     /// # Safety
@@ -1378,6 +1488,62 @@ impl Views {
         let What::Buffer { address, bytes } = memory.what()? else { return None };
         let v = decode::buffer(&words.unwrap_or_else(|| whole_buffer(bytes, unordered)), unordered, self.space.title_address(address)).ok()?;
         Some((v.address, v.own_bytes()))
+    }
+
+    /// Records that a draw or dispatch bound persistent `slot` by name (`unread.rs`).
+    #[inline]
+    pub(crate) fn read_by_name(&self, slot: u32) {
+        if (slot as usize) < TITLE as usize {
+            self.read[slot as usize].store(super::frames::now() as u32, Relaxed);
+        }
+    }
+
+    /// Whether persistent `slot` currently holds a view of `t`.
+    pub(crate) fn shows(&self, slot: u32, t: &Tex) -> bool {
+        if Self::of_ring(slot) {
+            return false;
+        }
+        let shard = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
+        matches!(shard.get(&slot), Some(Keep::Ours(o)) if o.id == t.id)
+    }
+
+    /// Live persistent slots holding `t` and the highest frame any of them was read by name.
+    pub(crate) fn holders(&self, t: &Tex) -> (usize, u64) {
+        let mut live = Vec::new();
+        let mut last = 0u64;
+        for slot in t.shown() {
+            if self.shows(slot, t) {
+                live.push(slot);
+                last = last.max(u64::from(self.read[slot as usize].load(Relaxed)));
+            }
+        }
+        let n = live.len();
+        t.keep_shown(live);
+        (n, last)
+    }
+
+    /// Live persistent slots currently holding a view of `t`.
+    pub(crate) fn slots_of(&self, t: &Tex) -> Vec<u32> {
+        let live: Vec<u32> = t.shown().into_iter().filter(|&slot| self.shows(slot, t)).collect();
+        t.keep_shown(live.clone());
+        live
+    }
+
+    /// Resolves a table record to `(object, Arc<Tex>)` if it names one of our textures (for `unread.rs`).
+    ///
+    /// # Safety
+    /// As [`Self::record`].
+    pub(crate) unsafe fn texture_of_record(&self, record: u64) -> Option<(usize, Arc<Tex>)> {
+        if record == 0 {
+            return None;
+        }
+        // SAFETY: the caller's.
+        match unsafe { self.read(record) }? {
+            Says::Shader { resource, .. } | Says::Unordered { resource, .. } => {
+                self.textures.get(resource.object).map(|t| (resource.object, t))
+            }
+            _ => None,
+        }
     }
 
     /// The texture a slot's view really shows, for people. (A slot of the ring does not say.)
@@ -1468,7 +1634,7 @@ impl Views {
             address: v.address - u64::from(shift),
             count: (u64::from(shift) + v.own_bytes()).div_ceil(4).min(0x7fff_0000 / 4) as u32,
             shift,
-            stride: 1,
+            stride: v.stride,
         };
         if self.buffer_inner(slot, &raw_view, false, write_plain) {
             self.counts.raw_twins.fetch_add(1, Relaxed);
@@ -1506,7 +1672,7 @@ impl Views {
 
     /// The number of the frame.
     pub(crate) fn now(&self) -> u64 {
-        self.frame.load(Relaxed)
+        self.frame.load(Acquire)
     }
 
     /// Buffer views whose memory nobody has said anything about since they were written show the title's own memory from now on.
@@ -1604,6 +1770,9 @@ impl Views {
             Some((words, part)) => {
                 let tex = tex.expect("it has a view");
                 self.turn(slot, Some(Keep::Ours(tex.clone())));
+                if !Self::of_ring(slot) {
+                    tex.shown_in(slot);
+                }
                 self.texture(slot, tex.viewed(unordered, part.plane), Some(&words), unordered);
             }
             None => {
@@ -1647,11 +1816,27 @@ impl Views {
 
     /// The slot shows what there is of its texture just now, or waits for it.
     fn see(&self, slot: u32, now: Seen) {
-        match now {
-            Seen::Here { what, coming } => self.show(slot, what, coming),
+        let (what, coming) = match now {
+            Seen::Here { what, coming } => (what, coming),
             // (Until then it shows what it did: as a rule the same texture with fewer levels.)
-            Seen::Coming => self.waits_for(slot, true),
-            Seen::Nothing => self.show(slot, None, false),
+            Seen::Coming => return self.waits_for(slot, true),
+            Seen::Nothing => (None, false),
+        };
+        // Places::making protects the slot between this check and the write.
+        let same = self.reuse_file_descriptors
+            && self.file_copies[slot as usize].load(Relaxed) != 0
+            && {
+                let keep = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
+                match (keep.get(&slot), &what) {
+                    (Some(Keep::File(old)), Some(new)) => old.same_view(new),
+                    (None, None) => true,
+                    _ => false,
+                }
+            };
+        if same {
+            self.waits_for(slot, coming);
+        } else {
+            self.show(slot, what, coming);
         }
     }
 
@@ -1688,6 +1873,7 @@ impl Views {
                 None => shard.remove(&slot),
             }
         };
+        self.file_copies[slot as usize].store(UNCOPIED, Release);
         self.waits_for(slot, coming);
         if let Some(k) = before {
             self.past(k);
@@ -1745,6 +1931,36 @@ impl Views {
         unsafe { self.device.CopyDescriptorsSimple(count, self.seen.at(to), self.plain.at(from), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
     }
 
+    /// An older list can use a newer copy of the same publication. Never replace it
+    /// with a copy from an older block, which can retire sooner.
+    #[inline]
+    pub(super) fn current_file_slot(&self, slot: u32, frame: u64) -> Option<u32> {
+        let Some(copy) = self.file_copies.get(slot as usize) else { return Some(slot) };
+        match copy.load(Acquire) {
+            0 => Some(slot),
+            UNCOPIED => None,
+            n if n >> 32 >= frame => Some(n as u32),
+            _ => None,
+        }
+    }
+
+    pub(super) fn file_slot(&self, slot: u32, frame: u64, allocate: impl FnOnce() -> u32) -> u32 {
+        if let Some(found) = self.current_file_slot(slot, frame) {
+            return found;
+        }
+        let _making = self.places.making(slot);
+        if let Some(found) = self.current_file_slot(slot, frame) {
+            return found;
+        }
+        let to = allocate();
+        self.copy(to, slot, 1);
+        // SAFETY: disjoint slots. A longer run may need the same descriptor in the CPU heap.
+        unsafe { self.device.CopyDescriptorsSimple(1, self.plain.at(to), self.plain.at(slot), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+        self.says(to, 0, 0, 0, 0);
+        self.file_copies[slot as usize].store(frame << 32 | u64::from(to), Release);
+        to
+    }
+
     /// The recorder already bound contiguous runs in place. Batch the remaining copies.
     // Keep the range arrays off the cache hit path.
     #[inline(never)]
@@ -1777,9 +1993,10 @@ impl Views {
     }
 
     pub(crate) fn frame(&self) {
-        let now = self.frame.fetch_add(1, Relaxed) + 1;
-        self.places.frame();
+        // Close the old frame before recorders can tag new blocks with the next one.
         self.blocks.frame();
+        let now = self.frame.fetch_add(1, Release) + 1;
+        self.places.frame();
         {
             let mut c = self.copies.lock().unwrap_or_else(|e| e.into_inner());
             c.frame(now);
@@ -2030,6 +2247,13 @@ fn whole_buffer(bytes: u64, unordered: bool) -> [u32; 10] {
     w
 }
 
+fn file_descriptor_reuse(env: Option<&str>) -> bool {
+    let Some(raw) = env.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    !(raw.eq_ignore_ascii_case("0") || raw.eq_ignore_ascii_case("off") || raw.eq_ignore_ascii_case("false"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2099,6 +2323,18 @@ mod tests {
         // `Ends::frame` only counts a frame once the card is through with lists begun `ends::BEHIND` counted frames ago;
         // keeping blocks for more counted frames than that lets the ring hand out blocks earlier lists may still read.
         assert_eq!(RING_FRAMES, super::super::ends::BEHIND);
+    }
+
+    #[test]
+    fn file_descriptor_reuse_defaults_on_and_respects_toggle() {
+        assert!(file_descriptor_reuse(None));
+        assert!(file_descriptor_reuse(Some("")));
+        assert!(file_descriptor_reuse(Some("1")));
+        assert!(file_descriptor_reuse(Some("on")));
+        assert!(file_descriptor_reuse(Some("true")));
+        assert!(!file_descriptor_reuse(Some("0")));
+        assert!(!file_descriptor_reuse(Some("off")));
+        assert!(!file_descriptor_reuse(Some("FALSE")));
     }
 
     /// The heaps, the views every signature has, and buffer views of every kind, with the debug layer's agreement.
@@ -2466,6 +2702,37 @@ mod tests {
         v.describe(51, &record(fine, 2));
         v.describe(Views::ring_slot(0, 0), &record(fine, 1));
         assert_eq!((v.is_coming(51), reads(51), reads(Views::ring_slot(0, 0))), (false, row(2), row(1)));
+        // A recorded descriptor and a run assembled from it still show the earlier level.
+        let saved = v.file_slot(51, 0, || Views::ring_slot(0, 3));
+        v.describe(51, &record(fine, 2));
+        assert_eq!(v.file_slot(51, 0, || unreachable!()), saved);
+        // An identical worker result still counts as an arrival, including when more writes follow.
+        let Some(Keep::File(current)) = v.keeps[51 % SHARDS].lock().unwrap().get(&51).cloned() else { panic!() };
+        let turn = v.turns[51].load(Relaxed);
+        v.awaited(51, turn, &|| true);
+        let first = v.waits[51].load(Acquire) / CAME;
+        for (i, coming) in [true, false].into_iter().enumerate() {
+            v.arrived(51, turn, &|| Seen::Here { what: Some(current.clone()), coming });
+            let flags = v.waits[51].load(Acquire);
+            assert_eq!(flags / CAME, (first + i as u8 + 1) % COUNTED);
+            assert_eq!(flags % CAME, if coming { COMING | WORTH | WRITTEN } else { 0 });
+            assert_eq!(v.file_slot(51, 0, || unreachable!()), saved);
+        }
+        for i in 0..current.words.len() {
+            let mut changed = current.clone();
+            changed.words[i] ^= 1;
+            assert!(!current.same_view(&changed));
+        }
+        let newer = v.file_slot(51, 1, || Views::ring_slot(0, 6));
+        assert_ne!(newer, saved);
+        // The previous list is still recording. It can use the newer copy without evicting it.
+        for frame in [0, 1, 0, 1] {
+            assert_eq!(v.file_slot(51, frame, || unreachable!()), newer);
+        }
+        v.describe(51, &record(fine, 0));
+        assert_ne!(v.file_slot(51, 1, || Views::ring_slot(0, 7)), newer);
+        v.copy_run(saved + 1, &[saved, 51]);
+        assert_eq!((reads(saved), reads(saved + 1), reads(saved + 2)), (row(2), row(2), row(0)));
         // One that is not there, nor on its way, and one without memory.
         port.release(coarse);
         v.describe(52, &record(coarse, 3));

@@ -14,6 +14,7 @@ use super::super::files;
 use super::super::layouts::{Layout, Range};
 use super::super::resources::{self, What};
 use super::super::textures::{Rows, Shape, Tex};
+use crate::engine::looked_at;
 use super::*;
 
 /// Memory the processor puts the bytes of its own copies into: pieces that go round.
@@ -217,6 +218,29 @@ pub(super) unsafe fn within(object: usize) -> u64 {
     unsafe { if get::<u16>(object + 0x10) & 0x2040 != 0 { u64::from(get::<u32>(object + 0x14)) } else { 0 } }
 }
 
+impl Renderer {
+    /// Whether rows are copied for the title's processor: all, or (`LARP_PC_ROWS_LOOKED=1`) those whose address it asked for.
+    fn wants_rows(&self, rows: Rows) -> bool {
+        looked_at::asked() != looked_at::Asked::Yes || self.looked_at(rows)
+    }
+
+    fn looked_at(&self, rows: Rows) -> bool {
+        looked_at::looked_at(rows.address, self.space.processors_address(rows.address), rows.bytes)
+    }
+
+    /// Names the textures whose rows nobody asked for, each once.
+    fn say_unread(&self, written: &[Arc<Tex>]) {
+        static SAID: std::sync::Mutex<std::collections::BTreeSet<(u32, bool)>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        for (t, p) in written.iter().filter_map(|t| Some((t, t.in_place.as_ref()?))) {
+            let looked = self.looked_at(p.rows);
+            if SAID.lock().unwrap_or_else(|e| e.into_inner()).insert((t.id, looked)) {
+                let who = if looked { "asked for by the processor" } else { "nobody asked for its address" };
+                tracing::info!("PC renderer: rows of {}x{} format {}, {} KiB: {who}", t.title.width, t.title.height, t.title.format, p.rows.bytes / 1024);
+            }
+        }
+    }
+}
+
 impl Recorder {
     /// Clears those of the context's targets `targets` has a bit for, and the depth and stencil, to the values the engine keeps with each
     /// texture.
@@ -244,8 +268,8 @@ impl Recorder {
                 return;
             }
             self.mark(clock::CLEARS, || "clears".into());
+            self.overlap.emit(&mut self.tracker, commands(&self.open));
             let list = commands(&self.open);
-            self.tracker.emit(list);
             let value = |view: usize| {
                 let texture = get::<usize>(view + 8);
                 let tracker = get::<usize>(get::<usize>(r.engine.trackers) + 8 * usize::from(get::<u16>(texture + 0x12)) - 8);
@@ -337,7 +361,7 @@ impl Recorder {
         self.reach("a copy", to, len);
         self.reach("a copy", from, len);
         let list = self.list();
-        self.tracker.emit(&list);
+        self.overlap.emit(&mut self.tracker, &list);
         r.space.the_card_writes(to, len);
         while len != 0 {
             let place = |a: u64| r.space.place_of_any(a).ok_or_else(|| "bytes outside the title's space".to_owned());
@@ -349,7 +373,7 @@ impl Recorder {
             (to, from, len) = (to + run, from + run, len - run);
         }
         // (What reads them waits for the copy.)
-        self.tracker.memory();
+        self.tracker.memory_work();
         Ok(())
     }
 
@@ -383,7 +407,11 @@ impl Recorder {
         // (What the open list wrote counts too: this goes behind it.)
         let own = self.tracker.written();
         self.r.textures.wrote(own);
-        let written = self.r.textures.written();
+        let mut written = self.r.textures.written();
+        if looked_at::asked() != looked_at::Asked::No {
+            self.r.say_unread(&written);
+            written.retain(|t| t.in_place.as_ref().is_some_and(|p| !p.given_up() && self.r.wants_rows(p.rows)));
+        }
         // SAFETY: the caller's.
         if written.is_empty() || !unsafe { self.begin() } {
             return;
@@ -393,14 +421,14 @@ impl Recorder {
         written.iter().for_each(|t| self.tracker.visit(t, Range::whole(t)));
         self.mark(clock::COPIES, || "rows for the title's processor".into());
         let list = self.list();
-        self.tracker.emit(&list);
+        self.overlap.emit(&mut self.tracker, &list);
         for t in &written {
             if !self.brought_back(&list, t) {
                 self.put_in_place(&list, t);
             }
             self.tracker.after_visit(t, Range::whole(t));
         }
-        self.tracker.memory();
+        self.tracker.memory_work();
         self.worked = true;
     }
 
@@ -429,6 +457,9 @@ impl Recorder {
     pub(super) fn put_in_place(&self, list: &ID3D12GraphicsCommandList7, t: &Tex) {
         // (One given up since it was written: nobody reads it there.)
         let Some(p) = t.in_place.as_ref().filter(|p| !p.given_up()) else { return };
+        if !self.r.wants_rows(p.rows) {
+            return;
+        }
         if let Err(why) = self.rows_to(list, t, 0, p.rows, p.show(&self.r.space)) {
             self.r.why_of(why.split(':').next().unwrap_or(&why), || format!("{why}: {:?} at {:#x}", t.title, p.rows.address));
         }
@@ -532,7 +563,7 @@ impl Recorder {
             std::ptr::copy_nonoverlapping(get::<*const u8>(from + end::OBJECT), (m.cpu + at as usize) as *mut u8, len as usize);
             self.reach("an update", address, len);
             let list = self.list();
-            self.tracker.emit(&list);
+            self.overlap.emit(&mut self.tracker, &list);
             r.space.the_card_writes(address, len);
             while len != 0 {
                 let (buffer, place) = r.space.place_of_any(address).ok_or("bytes outside the title's space")?;
@@ -541,7 +572,7 @@ impl Recorder {
                 self.worked = true;
                 (address, at, len) = (address + run, at + run, len - run);
             }
-            self.tracker.memory();
+            self.tracker.memory_work();
             Ok(())
         }
     }
@@ -606,6 +637,7 @@ impl Recorder {
             {
                 let whole = |s: &Side| parts(u32::MAX, s.shape());
                 let sides = [(&to_side, whole(&to_side)), (&from_side, whole(&from_side))];
+                b.is_asked();
                 self.visit(&sides).CopyResource(&a.resource, &b.resource);
                 self.wrote(&to_side);
                 self.leave(&sides);
@@ -650,6 +682,9 @@ impl Recorder {
                 }
                 cut => cut,
             };
+            if let Side::Ours(t) = &from_side {
+                t.is_asked();
+            }
             let list = self.visit(&sides);
             for (a, b) in &spots {
                 list.CopyTextureRegion(&a.api(), x, y, 0, &b.api(), cut.as_ref().map(std::ptr::from_ref));
@@ -769,7 +804,7 @@ impl Recorder {
             }
         }
         let list = self.list();
-        self.tracker.emit(&list);
+        self.overlap.emit(&mut self.tracker, &list);
         list
     }
 
@@ -786,7 +821,7 @@ impl Recorder {
             }
         }
         // (What reads it waits for the copy.)
-        self.tracker.memory();
+        self.tracker.memory_work();
         self.worked = true;
     }
 
@@ -904,13 +939,13 @@ impl Recorder {
                 let r = self.shared();
                 self.barriers();
                 let list = self.list();
-                self.tracker.emit(&list);
+                self.overlap.emit(&mut self.tracker, &list);
                 self.reach("a clock's result", to, 8);
                 match (r.queries.clock(&r.device), r.space.place_of_any(to)) {
                     (Ok((heap, n)), Some((buffer, at))) => {
                         list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, n);
                         list.ResolveQueryData(&heap, D3D12_QUERY_TYPE_TIMESTAMP, n, 1, buffer, at);
-                        self.tracker.memory();
+                        self.tracker.memory_work();
                         self.worked = true;
                     }
                     (Err(why), _) => r.why(&why),
@@ -971,7 +1006,7 @@ impl Recorder {
             };
             self.barriers();
             let list = self.list();
-            self.tracker.emit(&list);
+            self.overlap.emit(&mut self.tracker, &list);
             for (from, count) in runs {
                 let to = address + 8 * u64::from(from);
                 self.reach("a query's result", to, 8 * u64::from(count));
@@ -980,7 +1015,7 @@ impl Recorder {
                     None => r.why("answers to queries outside the space"),
                 }
             }
-            self.tracker.memory();
+            self.tracker.memory_work();
             self.worked = true;
         }
     }

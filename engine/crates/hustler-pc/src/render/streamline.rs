@@ -449,10 +449,15 @@ pub(crate) fn swap_chain_made(proxied: bool, error: Option<&windows::core::Error
     }
 }
 
+/// The window's buffers are Streamline's proxy.
+pub(super) fn proxied() -> bool {
+    SWAP_CHAIN_PROXIED.load(Acquire)
+}
+
 /// Streamline's frame generation can run: loaded, the device handed over,
 /// and the swap chain its proxy.
 fn ready() -> bool {
-    FUNCTIONS.get().is_some() && SWAP_CHAIN_PROXIED.load(Acquire)
+    FUNCTIONS.get().is_some() && proxied()
 }
 
 // Reflex, for `super::reflex`: Streamline's frame generation needs its sleep

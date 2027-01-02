@@ -102,6 +102,34 @@ impl Canvas {
         Self::covering(size, scale, Rgb([0; 3]), 0)
     }
 
+    /// One that goes on with `picture`, which covers all of it.
+    pub fn on(picture: Picture, scale: f32) -> Self {
+        let Picture { width, height, pixels, alpha, .. } = picture;
+        Self { scale, width, height, pixels, alpha, opacity: 255, columns: 0..width as i32, rows: 0..height as i32 }
+    }
+
+    /// Lays over each pixel of `rect` the colour `of` its middle (in design units), by as much as it says (0 to 1).
+    pub fn shade(&mut self, rect: Rect, of: impl Fn(Point) -> (Rgb, f32)) {
+        let edge = |v: f32| (v * self.scale).round() as i32;
+        let (columns, rows) = (edge(rect.x)..edge(rect.right()), edge(rect.y)..edge(rect.bottom()));
+        for y in rows.start.max(self.rows.start)..rows.end.min(self.rows.end) {
+            for x in columns.start.max(self.columns.start)..columns.end.min(self.columns.end) {
+                let (colour, cover) = of(Point::new((x as f32 + 0.5) / self.scale, (y as f32 + 0.5) / self.scale));
+                self.blend(x, y, colour, cover);
+            }
+        }
+    }
+
+    /// Takes what was drawn in `rect` back to `under`, a picture of the same size, by as much as `of` says for a height (0 to 1).
+    pub fn fade(&mut self, rect: Rect, under: &Picture, of: impl Fn(f32) -> f32) {
+        let width = self.width as usize;
+        let scale = self.scale;
+        self.shade(rect, |at| {
+            let (x, y) = ((at.x * scale) as usize, (at.y * scale) as usize);
+            (Rgb(under.pixels.get(y * width + x).copied().unwrap_or_default()), of(at.y))
+        });
+    }
+
     fn covering(size: Size, scale: f32, background: Rgb, opacity: u8) -> Self {
         let valid = scale.is_finite() && scale > 0.0 && size.width > 0.0 && size.height > 0.0;
         let width = (size.width * scale).round().max(1.0) as u32;

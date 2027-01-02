@@ -375,9 +375,15 @@ pub(crate) fn upscaler() -> Option<(f64, f32)> {
     Some((chosen, drawn(wanted(Target::UpscalerScale)).unwrap_or(crate::render::hold::BEGINS)))
 }
 
+/// Who makes the pictures between the engine's: the one chosen when the game began.
+fn generator(opts: &[Opt]) -> Option<f64> {
+    let o = opts.iter().find(|o| o.def.target == Target::FrameGenerator)?;
+    o.env.or_else(|| o.taken(o.began).map(|i| o.def.choices[i].value)).or_else(|| o.usual())
+}
+
 /// How many pictures are to be shown to each of the engine's, if `by` ([`DLSS`], [`XESS`]) is to make those between.
 pub(crate) fn pictures_each(by: f64) -> Option<u32> {
-    let ours = value("frame_generator") == Some(by);
+    let ours = state().as_ref().and_then(|s| generator(&s.opts)) == Some(by);
     wanted(Target::FrameGeneration).filter(|&v| ours && v >= 1.0).map(|v| v as u32 + 1)
 }
 
@@ -432,12 +438,14 @@ pub(crate) struct Shown {
 pub(crate) fn shown() -> Vec<Shown> {
     let guard = state();
     let there = |o: &&Opt| !idle(o.def);
+    // (XeSS's frame generation is switched while the game runs, DLSS's is not.)
+    let live = guard.as_ref().is_some_and(|s| generator(&s.opts) == Some(XESS)) && crate::render::xefg::switches();
     let all = guard.iter().flat_map(|s| &s.opts).filter(there).map(|o| Shown {
         def: o.def,
         usual: o.usual(),
         pick: o.taken(o.pick),
         fixed: o.env.map(|v| (v, o.def.env.unwrap_or_default())),
-        next_start: at_start(o.def).then_some(o.taken(o.began)),
+        next_start: (at_start(o.def) && !(live && o.def.target == Target::FrameGeneration)).then_some(o.taken(o.began)),
     });
     all.collect()
 }
@@ -1046,6 +1054,15 @@ mod tests {
         assert!(choose("no such thing", None).is_err());
         let later: Vec<_> = SETTINGS.iter().filter(|d| at_start(d) && !idle(d) && !["reflex", "raw_reflections"].contains(&d.key)).map(|d| d.key).collect();
         assert_eq!(later, ["resolution", "upscaler", "frame_generation", "frame_generator", "full_reflections", "texture_sharpness", "anisotropic_filtering", "aim_vignette", "fast_simulation", "reflection_quality"]);
+    }
+
+    #[test]
+    fn who_makes_the_pictures_between_is_settled_at_the_start() {
+        let mut all = opts("frame_generator = xess\n");
+        let o = all.iter_mut().find(|o| o.def.key == "frame_generator").unwrap();
+        o.pick = choice(o.def, "dlss").unwrap();
+        assert_ne!(o.pick, o.began);
+        assert_eq!(generator(&all), Some(XESS));
     }
 
     #[test]
